@@ -60,6 +60,28 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 	return entries, nil
 }
 
+func (s *Storage) OpenFile(target string) (fs.File, fs.FileInfo, error) {
+	target = normalizePath(target)
+	stream, err := s.fsys.Open(target)
+	// Target not exist, invalid path (e. g., escaping root), etc.
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := stream.Stat()
+	// Failed to get file info.
+	if err != nil {
+		stream.Close()
+		return nil, nil, err
+	}
+	// Reject non-regular files(e.g., folders, named pipes, devices, etc.).
+	// Accepts symlinks unless they escape the root.
+	if !info.Mode().IsRegular() {
+		stream.Close()
+		return nil, nil, fs.ErrInvalid
+	}
+	return stream, info, nil
+}
+
 func normalizePath(p string) string {
 	normalized := strings.Trim(p, "/")
 	if normalized == "" {
