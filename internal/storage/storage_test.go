@@ -2,8 +2,6 @@ package storage_test
 
 import (
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -12,40 +10,11 @@ import (
 	"mygo/internal/testutil"
 )
 
-type TestFile struct {
-	path    string
-	content string
-	mtime   time.Time
-}
-
-func (tf *TestFile) writeTestFile(t *testing.T) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(tf.path), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tf.path, []byte(tf.content), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(tf.path, tf.mtime, tf.mtime); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestGetAllEntries(t *testing.T) {
-	mtime := time.Date(2026, 11, 17, 13, 37, 0, 0, time.Local)
-	wantTime := mtime.UTC().Format(time.RFC3339)
-	st := testutil.SetupTestStorage(t, mtime)
-
-	wantRoot := []storage.Entry{
-		{IsDir: true, Name: "Docs", NormalizedName: "docs", Size: 0, ModTime: wantTime},
-		{IsDir: true, Name: "images", NormalizedName: "images", Size: 0, ModTime: wantTime},
-		{IsDir: false, Name: "never-open-this", NormalizedName: "never-open-this", Size: 7, ModTime: wantTime},
-		{IsDir: false, Name: "README.md", NormalizedName: "readme.md", Size: 9, ModTime: wantTime},
-	}
-	wantDocs := []storage.Entry{
-		{IsDir: false, Name: "paper.pdf", NormalizedName: "paper.pdf", Size: 8, ModTime: wantTime},
-		{IsDir: false, Name: "presentation.ppt", NormalizedName: "presentation.ppt", Size: 5, ModTime: wantTime},
-	}
+	baseTime := time.Date(2026, 11, 17, 13, 37, 0, 0, time.Local)
+	st, fixtures := testutil.SetupTestStorage(t, baseTime)
+	wantRoot := testutil.WantEntries(fixtures, "Docs", "images", "never-open-this", "README.md")
+	wantDocs := testutil.WantEntries(fixtures, "Docs/paper.pdf", "Docs/presentation.ppt")
 
 	tests := []struct {
 		name    string
@@ -104,51 +73,24 @@ func TestGetAllEntries(t *testing.T) {
 }
 
 func TestOpenFile(t *testing.T) {
-	rootDir := t.TempDir()
-	mtime := time.Date(2026, 11, 17, 21, 11, 0, 0, time.Local)
-	testFile := TestFile{
-		path:    filepath.Join(rootDir, "docs", "README.md"),
-		content: "read me",
-		mtime:   mtime,
-	}
-	testFile.writeTestFile(t)
-	if err := os.Chtimes(filepath.Join(rootDir, "docs"), mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := storage.New(root.FS())
-	t.Cleanup(func() {
-		root.Close()
-	})
+	baseTime := time.Date(2026, 11, 17, 21, 11, 0, 0, time.Local)
+	st, fixtures := testutil.SetupTestStorage(t, baseTime)
 
 	tests := []struct {
 		name        string
 		path        string
-		wantContent string
-		wantName    string
-		wantSize    int64
-		wantModtime time.Time
+		wantFixture testutil.Fixture
 		wantErr     bool
 	}{
 		{
 			name:        "open regular file",
-			path:        "docs/README.md",
-			wantContent: "read me",
-			wantName:    "README.md",
-			wantSize:    7,
-			wantModtime: mtime,
+			path:        "Docs/paper.pdf",
+			wantFixture: fixtures["Docs/paper.pdf"],
 		},
 		{
 			name:        "trimmed leading and trailing slashes",
-			path:        "/docs/README.md/",
-			wantContent: "read me",
-			wantName:    "README.md",
-			wantSize:    7,
-			wantModtime: mtime,
+			path:        "/README.md/",
+			wantFixture: fixtures["README.md"],
 		},
 		{
 			name:    "reject directory",
@@ -174,7 +116,7 @@ func TestOpenFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stream, info, err := s.OpenFile(tt.path)
+			stream, info, err := st.OpenFile(tt.path)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("OpenFile(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
 			}
@@ -183,22 +125,22 @@ func TestOpenFile(t *testing.T) {
 			}
 			defer stream.Close()
 
-			if info.Name() != tt.wantName {
-				t.Errorf("info.Name() = %q, want %q", info.Name(), tt.wantName)
+			if info.Name() != tt.wantFixture.Name {
+				t.Errorf("info.Name() = %q, want %q", info.Name(), tt.wantFixture.Name)
 			}
-			if info.Size() != tt.wantSize {
-				t.Errorf("info.Size() = %v, want %v", info.Size(), tt.wantSize)
+			if info.Size() != tt.wantFixture.Size {
+				t.Errorf("info.Size() = %v, want %v", info.Size(), tt.wantFixture.Size)
 			}
-			if !info.ModTime().Equal(tt.wantModtime) {
-				t.Errorf("info.ModTime() = %v, want %v", info.ModTime(), tt.wantModtime)
+			if !info.ModTime().Equal(tt.wantFixture.ModTime) {
+				t.Errorf("info.ModTime() = %v, want %v", info.ModTime(), tt.wantFixture.ModTime)
 			}
 
 			gotBytes, err := io.ReadAll(stream)
 			if err != nil {
 				t.Fatalf("Failed to read stream: %v", err)
 			}
-			if string(gotBytes) != tt.wantContent {
-				t.Errorf("content = %q, want %q", string(gotBytes), tt.wantContent)
+			if string(gotBytes) != tt.wantFixture.Content {
+				t.Errorf("content = %q, want %q", string(gotBytes), tt.wantFixture.Content)
 			}
 		})
 	}
