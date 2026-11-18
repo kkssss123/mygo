@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -8,11 +9,11 @@ import (
 )
 
 type Entry struct {
-	IsDir          bool
-	Name           string
-	NormalizedName string
-	Size           int64
-	ModTime        string
+	IsDir          bool   `json:"id_dir"`
+	Name           string `json:"name"`
+	NormalizedName string `json:"-"`
+	Size           int64  `json:"size"`
+	ModTime        string `json:"mod_time"`
 }
 
 type Storage struct {
@@ -25,12 +26,16 @@ func New(fsys fs.FS) *Storage {
 
 func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 	target = normalizePath(target)
-	entries := []Entry{}
+	if info, err := fs.Stat(s.fsys, target); err != nil {
+		return nil, err // Target does not exist, attempting to move out of the root, etc.
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", target) // Not a directory.
+	}
 	de, err := fs.ReadDir(s.fsys, target)
-	// Target does not exist, attempting to move out of the root, not a folder, etc.
 	if err != nil {
 		return nil, err
 	}
+	entries := []Entry{}
 	for _, entry := range de {
 		info, err := entry.Info()
 		if err != nil {
@@ -73,7 +78,7 @@ func (s *Storage) OpenFile(target string) (fs.File, fs.FileInfo, error) {
 		stream.Close()
 		return nil, nil, err
 	}
-	// Reject non-regular files(e.g., folders, named pipes, devices, etc.).
+	// Reject non-regular files(e.g., directories, named pipes, devices, etc.).
 	// Accepts symlinks unless they escape the root.
 	if !info.Mode().IsRegular() {
 		stream.Close()
