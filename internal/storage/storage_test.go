@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mygo/internal/storage"
+	"mygo/internal/testutil"
 )
 
 type TestFile struct {
@@ -31,55 +32,9 @@ func (tf *TestFile) writeTestFile(t *testing.T) {
 }
 
 func TestGetAllEntries(t *testing.T) {
-	rootDir := t.TempDir()
 	mtime := time.Date(2026, 11, 17, 13, 37, 0, 0, time.Local)
 	wantTime := mtime.UTC().Format(time.RFC3339)
-	testFiles := []TestFile{
-		{
-			path:    filepath.Join(rootDir, "README.md"),
-			content: "Temp Root",
-			mtime:   mtime,
-		},
-		{
-			path:    filepath.Join(rootDir, "never-open-this"),
-			content: "Nothing",
-			mtime:   mtime,
-		},
-		{
-			path:    filepath.Join(rootDir, "Docs", "paper.pdf"),
-			content: "My Paper",
-			mtime:   mtime,
-		},
-		{
-			path:    filepath.Join(rootDir, "Docs", "presentation.ppt"),
-			content: "Noooo",
-			mtime:   mtime,
-		},
-		{
-			path:    filepath.Join(rootDir, "images", "image.png"),
-			content: "Simple image",
-			mtime:   mtime,
-		},
-	}
-
-	for _, tf := range testFiles {
-		tf.writeTestFile(t)
-	}
-	if err := os.Chtimes(filepath.Join(rootDir, "Docs"), mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(filepath.Join(rootDir, "images"), mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-
-	root, err := os.OpenRoot(rootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := storage.New(root.FS())
-	t.Cleanup(func() {
-		root.Close()
-	})
+	st := testutil.SetupTestStorage(t, mtime)
 
 	wantRoot := []storage.Entry{
 		{IsDir: true, Name: "Docs", NormalizedName: "docs", Size: 0, ModTime: wantTime},
@@ -137,7 +92,7 @@ func TestGetAllEntries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.GetAllEntries(tt.path)
+			got, err := st.GetAllEntries(tt.path)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("GetAllEntries(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
 			}
