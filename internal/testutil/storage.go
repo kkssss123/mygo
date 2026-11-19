@@ -3,7 +3,6 @@ package testutil
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,11 +20,10 @@ type Fixture struct {
 
 func (f Fixture) toEntry() storage.Entry {
 	return storage.Entry{
-		IsDir:          f.IsDir,
-		Name:           f.Name,
-		NormalizedName: strings.ToLower(f.Name),
-		Size:           f.Size,
-		ModTime:        f.ModTime.UTC().Format(time.RFC3339),
+		IsDir:   f.IsDir,
+		Name:    f.Name,
+		Size:    f.Size,
+		ModTime: f.ModTime.UTC().Format(time.RFC3339),
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
@@ -76,7 +77,6 @@ func TestReadEntries(t *testing.T) {
 
 			if w.Code != tt.wantCode {
 				t.Errorf("ReadEntries(%q) code = %v, want %v", tt.pathQuery, w.Code, tt.wantCode)
-				t.Errorf("error: %v", w.Body)
 			}
 			if w.Code != http.StatusOK {
 				return
@@ -84,6 +84,9 @@ func TestReadEntries(t *testing.T) {
 
 			got := []storage.Entry{}
 			json.NewDecoder(w.Body).Decode(&got)
+			if !reflect.DeepEqual(got, tt.wantEntries) {
+				t.Errorf("ReadEntries(%q) got %+v, want %+v", tt.pathQuery, got, tt.wantEntries)
+			}
 		})
 	}
 }
