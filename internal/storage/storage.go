@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"slices"
 	"strings"
@@ -9,11 +11,10 @@ import (
 )
 
 type Entry struct {
-	IsDir          bool   `json:"id_dir"`
-	Name           string `json:"name"`
-	NormalizedName string `json:"-"`
-	Size           int64  `json:"size"`
-	ModTime        string `json:"mod_time"`
+	IsDir   bool   `json:"is_dir"`
+	Name    string `json:"name"`
+	Size    int64  `json:"size"`
+	ModTime string `json:"mod_time"`
 }
 
 type Storage struct {
@@ -31,41 +32,57 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 	} else if !info.IsDir() {
 		return nil, fmt.Errorf("%q is not a directory", target) // Not a directory.
 	}
-	de, err := fs.ReadDir(s.fsys, target)
+	dirEntries, err := fs.ReadDir(s.fsys, target)
 	if err != nil {
 		return nil, err
 	}
-	entries := []Entry{}
-	for _, entry := range de {
-		info, err := entry.Info()
+
+	type sortEntry struct {
+		entry    Entry
+		normName string
+	}
+
+	wrapped := make([]sortEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		info, err := de.Info()
 		if err != nil {
 			return nil, err
 		}
+		isDir := info.IsDir()
+		name := info.Name()
 		var size int64
-		if !entry.IsDir() {
+		if !isDir {
 			size = info.Size()
 		}
-		entries = append(entries, Entry{
-			IsDir:          entry.IsDir(),
-			Name:           entry.Name(),
-			NormalizedName: strings.ToLower(entry.Name()),
-			Size:           size,
-			ModTime:        info.ModTime().UTC().Format(time.RFC3339),
+		wrapped = append(wrapped, sortEntry{
+			entry: Entry{
+				IsDir: isDir,
+				Name: name,
+				Size: size,
+				ModTime: info.ModTime().UTC().Format(time.RFC3339),
+			},
+			normName: strings.ToLower(name),
 		})
 	}
-	slices.SortFunc(entries, func(a, b Entry) int {
-		if a.IsDir != b.IsDir {
-			if a.IsDir {
+
+	slices.SortFunc(wrapped, func(a, b sortEntry) int {
+		if a.entry.IsDir != b.entry.IsDir {
+			if a.entry.IsDir {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(a.NormalizedName, b.NormalizedName)
+		return strings.Compare(a.normName, b.normName)
 	})
+
+	entries := make([]Entry, len(wrapped))
+	for i, w := range wrapped {
+		entries[i] = w.entry
+	}
 	return entries, nil
 }
 
-func (s *Storage) OpenFile(target string) (fs.File, fs.FileInfo, error) {
+func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error) {
 	target = normalizePath(target)
 	stream, err := s.fsys.Open(target)
 	// Target not exist, invalid path (e. g., escaping root), etc.
@@ -84,7 +101,12 @@ func (s *Storage) OpenFile(target string) (fs.File, fs.FileInfo, error) {
 		stream.Close()
 		return nil, nil, fs.ErrInvalid
 	}
-	return stream, info, nil
+	rsc, ok := stream.(io.ReadSeekCloser)
+	if !ok {
+		stream.Close()
+		return nil, nil, errors.New("File does not support Seek()")
+	}
+	return rsc, info, nil
 }
 
 func normalizePath(p string) string {

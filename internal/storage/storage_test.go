@@ -49,12 +49,12 @@ func TestGetAllEntries(t *testing.T) {
 		},
 		{
 			name:    "not a directory",
-			path:    "docs/paper.pdf",
+			path:    "Docs/paper.pdf",
 			wantErr: true,
 		},
 		{
 			name:    "escape root",
-			path:    "docs/../../",
+			path:    "Docs/../../",
 			wantErr: true,
 		},
 	}
@@ -94,7 +94,7 @@ func TestOpenFile(t *testing.T) {
 		},
 		{
 			name:    "reject directory",
-			path:    "docs",
+			path:    "Docs",
 			wantErr: true,
 		},
 		{
@@ -104,12 +104,12 @@ func TestOpenFile(t *testing.T) {
 		},
 		{
 			name:    "missing file",
-			path:    "docs/missing-file.txt",
+			path:    "Docs/missing-file.txt",
 			wantErr: true,
 		},
 		{
 			name:    "escape root",
-			path:    "docs/../../no.txt",
+			path:    "Docs/../../no.txt",
 			wantErr: true,
 		},
 	}

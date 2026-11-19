@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"mime"
 	"net/http"
 
 	"mygo/internal/storage"
@@ -20,6 +21,7 @@ func New(storage *storage.Storage) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
+	mux.HandleFunc("GET /api/files", s.DownloadFile)
 	return mux
 }
 
@@ -36,8 +38,31 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(entries); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+func (s *Server) DownloadFile(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.Query().Get("path")
+	stream, info, err := s.storage.OpenFile(target)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+		} else {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+		return
+	}
+	defer stream.Close()
+
+	disposition := mime.FormatMediaType(
+		"attachment",
+		map[string]string{"filename": info.Name()},
+	)
+	if disposition == "" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Disposition", disposition)
+	http.ServeContent(w, r, info.Name(), info.ModTime(), stream)
 }
