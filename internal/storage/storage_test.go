@@ -126,13 +126,13 @@ func TestOpenFile(t *testing.T) {
 			defer stream.Close()
 
 			if info.Name() != tt.wantFixture.Name {
-				t.Errorf("info.Name() = %q, want %q", info.Name(), tt.wantFixture.Name)
+				t.Errorf("name = %q, want %q", info.Name(), tt.wantFixture.Name)
 			}
 			if info.Size() != tt.wantFixture.Size {
-				t.Errorf("info.Size() = %v, want %v", info.Size(), tt.wantFixture.Size)
+				t.Errorf("size() = %v, want %v", info.Size(), tt.wantFixture.Size)
 			}
 			if !info.ModTime().Equal(tt.wantFixture.ModTime) {
-				t.Errorf("info.ModTime() = %v, want %v", info.ModTime(), tt.wantFixture.ModTime)
+				t.Errorf("mtime() = %v, want %v", info.ModTime(), tt.wantFixture.ModTime)
 			}
 
 			gotBytes, err := io.ReadAll(stream)

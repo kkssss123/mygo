@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -55,25 +57,20 @@ func TestReadEntries(t *testing.T) {
 			wantCode:  http.StatusBadRequest,
 		},
 		{
-			name:      "does not exist",
-			pathQuery: "does-not-exist",
+			name:      "not found",
+			pathQuery: "not-found",
 			wantCode:  http.StatusNotFound,
 		},
 	}
 
 	srv := server.New(st)
-	base := "http://localhost:8080/api/entries?path="
+	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			u, err := url.Parse(base + tt.pathQuery)
-			if err != nil {
-				t.Fatal(err)
-			}
-			u.RawQuery = u.Query().Encode()
-			r := httptest.NewRequest(http.MethodGet, u.String(), nil)
+			r := httptest.NewRequest(http.MethodGet, "/api/entries?path="+url.QueryEscape(tt.pathQuery), nil)
 			w := httptest.NewRecorder()
 
-			srv.ReadEntries(w, r)
+			handler.ServeHTTP(w, r)
 
 			if w.Code != tt.wantCode {
 				t.Errorf("ReadEntries(%q) code = %v, want %v", tt.pathQuery, w.Code, tt.wantCode)
@@ -86,6 +83,83 @@ func TestReadEntries(t *testing.T) {
 			json.NewDecoder(w.Body).Decode(&got)
 			if !reflect.DeepEqual(got, tt.wantEntries) {
 				t.Errorf("ReadEntries(%q) got %+v, want %+v", tt.pathQuery, got, tt.wantEntries)
+			}
+		})
+	}
+}
+
+func TestDownloadFile(t *testing.T) {
+	baseTime := time.Date(2026, 11, 20, 18, 04, 30, 0, time.Local)
+	st, fixtures := testutil.SetupTestStorage(t, baseTime)
+
+	tests := []struct {
+		name         string
+		pathQuery    string
+		wantRange    int // [0, WantRange)
+		wantCode     int
+		wantFilename string
+		wantContent  string
+	}{
+		{
+			name:         "download file",
+			pathQuery:    "README.md",
+			wantCode:     http.StatusOK,
+			wantFilename: "README.md",
+			wantContent:  fixtures["README.md"].Content,
+		},
+		{
+			name:         "download partial content",
+			pathQuery:    "/Docs/paper.pdf/",
+			wantRange:    4,
+			wantCode:     http.StatusPartialContent,
+			wantFilename: "paper.pdf",
+			wantContent:  fixtures["Docs/paper.pdf"].Content[0:4],
+		},
+		{
+			name:      "reject directory",
+			pathQuery: "Docs",
+			wantCode:  http.StatusBadRequest,
+		},
+		{
+			name:      "escape root",
+			pathQuery: "Docs/../../secret.txt",
+			wantCode:  http.StatusBadRequest,
+		},
+		{
+			name:      "not found",
+			pathQuery: "Docs/missing.txt",
+			wantCode:  http.StatusNotFound,
+		},
+	}
+
+	srv := server.New(st)
+	handler := srv.Handler()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/files?path="+url.QueryEscape(tt.pathQuery), nil)
+			if tt.wantRange > 0 {
+				r.Header.Set("Range", fmt.Sprintf("bytes=0-%v", tt.wantRange-1))
+			}
+			w := httptest.NewRecorder()
+
+			handler.ServeHTTP(w, r)
+
+			if w.Code != tt.wantCode {
+				t.Fatalf("code = %d, want %d", w.Code, tt.wantCode)
+			}
+			if tt.wantCode != http.StatusOK && tt.wantCode != http.StatusPartialContent {
+				return
+			}
+
+			mediatype, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+			if err != nil {
+				t.Fatalf("invalid Content-Disposition header: %v", err)
+			}
+			if mediatype != "attachment" || params["filename"] != tt.wantFilename {
+				t.Errorf("Content-Disposition = %q, want attachment with filename %q", w.Header().Get("Content-Disposition"), tt.wantFilename)
+			}
+			if w.Body.String() != tt.wantContent {
+				t.Errorf("body = %q, want %q", w.Body.String(), tt.wantContent)
 			}
 		})
 	}
