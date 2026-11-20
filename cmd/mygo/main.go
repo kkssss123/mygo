@@ -3,15 +3,27 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
+
+	"mygo/internal/config"
+	"mygo/internal/server"
+	"mygo/internal/storage"
 )
 
 func main() {
-	mux := http.NewServeMux()
+	rootPath, err := config.Load()
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		log.Fatalf("Failed to open %q: %v", rootPath, err)
+	}
+	defer root.Close()
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("Hello, World!"))
-	})
+	st := storage.New(root.FS())
+	srv := server.New(st)
 
 	log.Println("Server listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	log.Fatal(http.ListenAndServe("0.0.0.0:8080", srv.Handler()))
 }

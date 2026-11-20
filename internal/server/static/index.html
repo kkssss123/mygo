@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>MyGo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <header class="bar">
+    <button id="btn-up" class="btn-up" type="button" aria-label="홈으로 이동">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-6h4v6"/></svg>
+    </button>
+    <nav id="current-path" class="path" aria-label="현재 경로"></nav>
+  </header>
+
+  <main>
+    <p id="status-msg" class="status" role="status" hidden></p>
+    <ul id="entry-list" class="list">
+    </ul>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

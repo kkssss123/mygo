@@ -1,6 +1,7 @@
 package server
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -9,6 +10,9 @@ import (
 
 	"mygo/internal/storage"
 )
+
+//go:embed static/*
+var assets embed.FS
 
 type Server struct {
 	storage *storage.Storage
@@ -20,6 +24,12 @@ func New(storage *storage.Storage) *Server {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+
+	subFS, err := fs.Sub(assets, "static")
+	if err != nil {
+		panic(err)
+	}
+	mux.Handle("GET /", http.FileServerFS(subFS))
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
 	mux.HandleFunc("GET /api/files", s.DownloadFile)
 	return mux
