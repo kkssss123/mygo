@@ -56,9 +56,9 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 		}
 		wrapped = append(wrapped, sortEntry{
 			entry: Entry{
-				IsDir: isDir,
-				Name: name,
-				Size: size,
+				IsDir:   isDir,
+				Name:    name,
+				Size:    size,
 				ModTime: info.ModTime().UTC().Format(time.RFC3339),
 			},
 			normName: strings.ToLower(name),
