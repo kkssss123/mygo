@@ -5,14 +5,14 @@ import (
 	"path/filepath"
 )
 
-func Load() string {
+func Load() (string, error) {
 	root := os.Getenv("MYGO_ROOT")
 	if !filepath.IsAbs(root) {
 		cwd, err := os.Getwd()
 		if err != nil {
-			panic(err)
+			return "", err
 		}
 		root = filepath.Join(cwd, root)
 	}
-	return root
+	return root, nil
 }
