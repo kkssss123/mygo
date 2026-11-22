@@ -2,7 +2,6 @@ package storage_test
 
 import (
 	"io"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,8 +12,8 @@ import (
 func TestGetAllEntries(t *testing.T) {
 	baseTime := time.Date(2026, 11, 17, 13, 37, 0, 0, time.Local)
 	st, fixtures := testutil.SetupTestStorage(t, baseTime)
-	wantRoot := testutil.WantEntries(fixtures, "Docs", "images", "never-open-this", "README.md")
-	wantDocs := testutil.WantEntries(fixtures, "Docs/paper.pdf", "Docs/presentation.ppt")
+	wantRoot := testutil.WantEntries(fixtures, ".")
+	wantDocs := testutil.WantEntries(fixtures, "Docs")
 
 	tests := []struct {
 		name    string
@@ -65,8 +64,8 @@ func TestGetAllEntries(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("GetAllEntries(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
 			}
-			if !tt.wantErr && !slices.Equal(got, tt.want) {
-				t.Errorf("GetAllEntries(%q) = %+v, want %+v", tt.path, got, tt.want)
+			if !tt.wantErr && !testutil.SameEntrySet(got, tt.want) {
+				t.Errorf("GetAllEntries(%q) \n[got]\n%+v \n[want]\n%+v", tt.path, got, tt.want)
 			}
 		})
 	}

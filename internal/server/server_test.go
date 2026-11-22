@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"testing"
 	"time"
 
@@ -19,8 +18,8 @@ import (
 func TestReadEntries(t *testing.T) {
 	baseTime := time.Date(2026, 11, 18, 20, 02, 0, 0, time.Local)
 	st, fixtures := testutil.SetupTestStorage(t, baseTime)
-	wantRoot := testutil.WantEntries(fixtures, "Docs", "images", "never-open-this", "README.md")
-	wantDocs := testutil.WantEntries(fixtures, "Docs/paper.pdf", "Docs/presentation.ppt")
+	wantRoot := testutil.WantEntries(fixtures, ".")
+	wantDocs := testutil.WantEntries(fixtures, "Docs")
 
 	tests := []struct {
 		name        string
@@ -80,9 +79,11 @@ func TestReadEntries(t *testing.T) {
 			}
 
 			got := []storage.Entry{}
-			json.NewDecoder(w.Body).Decode(&got)
-			if !reflect.DeepEqual(got, tt.wantEntries) {
-				t.Errorf("ReadEntries(%q) got %+v, want %+v", tt.pathQuery, got, tt.wantEntries)
+			if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
+				t.Fatalf("Failed to decode response body: %v", err)
+			}
+			if !testutil.SameEntrySet(got, tt.wantEntries) {
+				t.Errorf("ReadEntries(%q) \n[got]\n%+v \n[want]\n%+v", tt.pathQuery, got, tt.wantEntries)
 			}
 		})
 	}

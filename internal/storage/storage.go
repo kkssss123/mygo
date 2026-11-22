@@ -26,7 +26,7 @@ func New(fsys fs.FS) *Storage {
 }
 
 func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
-	target = normalizePath(target)
+	target = NormalizePath(target)
 	if info, err := fs.Stat(s.fsys, target); err != nil {
 		return nil, err // Target does not exist, attempting to move out of the root, etc.
 	} else if !info.IsDir() {
@@ -83,7 +83,7 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 }
 
 func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error) {
-	target = normalizePath(target)
+	target = NormalizePath(target)
 	stream, err := s.fsys.Open(target)
 	// Target not exist, invalid path (e. g., escaping root), etc.
 	if err != nil {
@@ -109,7 +109,7 @@ func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error
 	return rsc, info, nil
 }
 
-func normalizePath(p string) string {
+func NormalizePath(p string) string {
 	normalized := strings.Trim(p, "/")
 	if normalized == "" {
 		return "."

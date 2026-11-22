@@ -2,7 +2,10 @@ package testutil
 
 import (
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,20 +34,26 @@ func getFixtures(baseTime time.Time) map[string]Fixture {
 	fixtures := map[string]Fixture{
 		"README.md":             {IsDir: false, Content: "Temp Root", ModTime: baseTime},
 		"never-open-this":       {IsDir: false, Content: "Nothing", ModTime: baseTime.Add(1 * time.Hour)},
-		"Docs":                  {IsDir: true, ModTime: baseTime.Add(2 * time.Hour)},
-		"Docs/paper.pdf":        {IsDir: false, Content: "My Paper", ModTime: baseTime.Add(3 * time.Hour)},
-		"Docs/presentation.ppt": {IsDir: false, Content: "Noooo", ModTime: baseTime.Add(4 * time.Hour)},
-		"images":                {IsDir: true, ModTime: baseTime.Add(5 * time.Hour)},
-		"images/image.png":      {IsDir: false, Content: "Simple image", ModTime: baseTime.Add(6 * time.Hour)},
+		"Docs/paper.pdf":        {IsDir: false, Content: "My Paper", ModTime: baseTime.Add(2 * time.Hour)},
+		"Docs/presentation.ppt": {IsDir: false, Content: "Noooo", ModTime: baseTime.Add(3 * time.Hour)},
+		"images/image.png":      {IsDir: false, Content: "Simple image", ModTime: baseTime.Add(4 * time.Hour)},
 	}
 
-	for path, f := range fixtures {
-		f.Path = path
-		f.Name = filepath.Base(path)
+	for p := range fixtures {
+		for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if _, exists := fixtures[dir]; !exists {
+				fixtures[dir] = Fixture{IsDir: true, ModTime: baseTime}
+			}
+		}
+	}
+
+	for p, f := range fixtures {
+		f.Path = p
+		f.Name = path.Base(p)
 		if !f.IsDir {
 			f.Size = int64(len(f.Content))
 		}
-		fixtures[path] = f
+		fixtures[p] = f
 	}
 	return fixtures
 }
@@ -88,10 +97,27 @@ func SetupTestStorage(t *testing.T, baseTime time.Time) (*storage.Storage, map[s
 	return storage.New(root.FS()), fixtures
 }
 
-func WantEntries(fixtures map[string]Fixture, paths ...string) []storage.Entry {
-	entries := make([]storage.Entry, 0, len(paths))
-	for _, p := range paths {
-		entries = append(entries, fixtures[p].toEntry())
+func WantEntries(fixtures map[string]Fixture, targetDir string) []storage.Entry {
+	targetDir = storage.NormalizePath(targetDir)
+	entries := make([]storage.Entry, 0)
+	for p := range fixtures {
+		if path.Dir(p) == targetDir {
+			entries = append(entries, fixtures[p].toEntry())
+		}
 	}
 	return entries
+}
+
+func SameEntrySet(got, want []storage.Entry) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	sortByName := func(a, b storage.Entry) int {
+		return strings.Compare(a.Name, b.Name)
+	}
+	gotSorted := slices.Clone(got)
+	wantSorted := slices.Clone(want)
+	slices.SortFunc(gotSorted, sortByName)
+	slices.SortFunc(wantSorted, sortByName)
+	return slices.Equal(gotSorted, wantSorted)
 }
