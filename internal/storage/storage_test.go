@@ -136,7 +136,7 @@ func TestOpenFile(t *testing.T) {
 
 			gotBytes, err := io.ReadAll(stream)
 			if err != nil {
-				t.Fatalf("Failed to read stream: %v", err)
+				t.Fatalf("failed to read stream: %v", err)
 			}
 			if string(gotBytes) != tt.wantFixture.Content {
 				t.Errorf("content = %q, want %q", string(gotBytes), tt.wantFixture.Content)

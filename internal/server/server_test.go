@@ -80,7 +80,7 @@ func TestReadEntries(t *testing.T) {
 
 			got := []storage.Entry{}
 			if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
-				t.Fatalf("Failed to decode response body: %v", err)
+				t.Fatalf("failed to decode response body: %v", err)
 			}
 			if !testutil.SameEntrySet(got, tt.wantEntries) {
 				t.Errorf("ReadEntries(%q) \n[got]\n%+v \n[want]\n%+v", tt.pathQuery, got, tt.wantEntries)

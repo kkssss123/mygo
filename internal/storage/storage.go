@@ -104,7 +104,7 @@ func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error
 	rsc, ok := stream.(io.ReadSeekCloser)
 	if !ok {
 		stream.Close()
-		return nil, nil, errors.New("File does not support Seek()")
+		return nil, nil, errors.New("file does not support seeking")
 	}
 	return rsc, info, nil
 }
