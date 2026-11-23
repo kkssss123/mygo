@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,6 +12,14 @@ import (
 
 	"mygo/internal/storage"
 )
+
+type ErrFS struct {
+	Err error
+}
+
+func (e ErrFS) Open(name string) (fs.File, error) {
+	return nil, &fs.PathError{Op: "open", Path: name, Err: e.Err}
+}
 
 type Fixture struct {
 	IsDir   bool

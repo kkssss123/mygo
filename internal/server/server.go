@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"strings"
 
 	"mygo/internal/storage"
 )
@@ -39,11 +40,7 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	entries, err := s.storage.GetAllEntries(target)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			http.Error(w, err.Error(), http.StatusNotFound)
-		} else {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
+		translateError(w, err)
 		return
 	}
 
@@ -57,11 +54,7 @@ func (s *Server) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	stream, info, err := s.storage.OpenFile(target)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			http.Error(w, err.Error(), http.StatusNotFound)
-		} else {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
+		translateError(w, err)
 		return
 	}
 	defer stream.Close()
@@ -75,4 +68,17 @@ func (s *Server) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", disposition)
 	http.ServeContent(w, r, info.Name(), info.ModTime(), stream)
+}
+
+func translateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, fs.ErrInvalid), strings.Contains(err.Error(), "path escapes from parent"):
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+	case errors.Is(err, fs.ErrPermission):
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	case errors.Is(err, fs.ErrNotExist):
+		http.Error(w, "Not Found", http.StatusNotFound)
+	default:
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}
 }

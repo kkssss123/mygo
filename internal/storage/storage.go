@@ -30,7 +30,7 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 	if info, err := fs.Stat(s.fsys, target); err != nil {
 		return nil, err // Target does not exist, attempting to move out of the root, etc.
 	} else if !info.IsDir() {
-		return nil, fmt.Errorf("%q is not a directory", target) // Not a directory.
+		return nil, fmt.Errorf("%w: %q is not a directory", fs.ErrInvalid, target) // Not a directory.
 	}
 	dirEntries, err := fs.ReadDir(s.fsys, target)
 	if err != nil {
@@ -99,7 +99,7 @@ func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error
 	// Accepts symlinks unless they escape the root.
 	if !info.Mode().IsRegular() {
 		stream.Close()
-		return nil, nil, fs.ErrInvalid
+		return nil, nil, fmt.Errorf("%w: %q is not a regular file", fs.ErrInvalid, target)
 	}
 	rsc, ok := stream.(io.ReadSeekCloser)
 	if !ok {

@@ -1,7 +1,12 @@
 package storage_test
 
 import (
+	"errors"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -142,5 +147,77 @@ func TestOpenFile(t *testing.T) {
 				t.Errorf("content = %q, want %q", string(gotBytes), tt.wantFixture.Content)
 			}
 		})
+	}
+}
+
+func TestPathTraversals(t *testing.T) {
+	outsideDir := t.TempDir()
+	secretPath := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("SECRET"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rootDir := t.TempDir()
+	safePath := filepath.Join(rootDir, "safe.txt")
+	if err := os.WriteFile(safePath, []byte("SAFE"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	symlinks := map[string]string{
+		"escape_abs_file": secretPath,
+		"escape_rel_file": filepath.Join("..", filepath.Base(outsideDir), "secret.txt"),
+		"escape_dir":      outsideDir,
+		"safe":            "safe.txt",
+	}
+
+	for name, target := range symlinks {
+		if err := os.Symlink(target, filepath.Join(rootDir, name)); err != nil {
+			t.Skipf("skip symlink test: %v", err)
+		}
+	}
+
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	st := storage.New(root.FS())
+
+	t.Run("block external file symlink via OpenFile", func(t *testing.T) {
+		for _, name := range []string{"escape_abs_file", "escape_rel_file"} {
+			if stream, _, err := st.OpenFile(name); err == nil {
+				stream.Close()
+				t.Errorf("OpenFile(%q) succeeded, want error blocking symlink escape", name)
+			}
+		}
+	})
+
+	t.Run("block external dir symlink via GetAllEntries", func(t *testing.T) {
+		entries, err := st.GetAllEntries("escape_dir")
+		if runtime.GOOS != "windows" && err == nil {
+			t.Errorf("GetAllEntries(\"escape_dir\") succeeded, want error blocking symlink escape")
+		}
+		if len(entries) > 0 {
+			t.Errorf("GetAllEntries(\"escape_dir\") leaked external entries: %+v", entries)
+		}
+	})
+
+	t.Run("allow internal symlink within root", func(t *testing.T) {
+		rc, _, err := st.OpenFile("safe")
+		if err != nil {
+			t.Fatalf("OpenFile(\"safe\") failed: %v", err)
+		}
+		rc.Close()
+	})
+}
+
+func TestPermissionDenied(t *testing.T) {
+	st := storage.New(testutil.ErrFS{Err: fs.ErrPermission})
+
+	if _, _, err := st.OpenFile("file.txt"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Openfile() error = %v, want fs.ErrPermission", err)
+	}
+	if _, err := st.GetAllEntries("dir"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("GetAllEntries() error = %v, want fs.ErrPermission", err)
 	}
 }

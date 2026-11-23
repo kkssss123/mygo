@@ -2,7 +2,9 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -161,6 +163,56 @@ func TestDownloadFile(t *testing.T) {
 			}
 			if w.Body.String() != tt.wantContent {
 				t.Errorf("body = %q, want %q", w.Body.String(), tt.wantContent)
+			}
+		})
+	}
+}
+
+func TestStorageErrorMapping(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		endpoint string
+		wantCode int
+	}{
+		{
+			name:     "entries permission denied returns 403",
+			err:      fs.ErrPermission,
+			endpoint: "/api/entries?path=secret",
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:     "file permission denied returns 403",
+			err:      fs.ErrPermission,
+			endpoint: "/api/files?path=secret.txt",
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:     "symlink escape error returns 400",
+			err:      errors.New("path escapes from parent"),
+			endpoint: "/api/files?path=link",
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "unexpected storage error returns 500",
+			err:      errors.New("unexpected disk failure"),
+			endpoint: "/api/files?path=any.txt",
+			wantCode: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := storage.New(testutil.ErrFS{Err: tt.err})
+			handler := server.New(st).Handler()
+
+			r := httptest.NewRequest(http.MethodGet, tt.endpoint, nil)
+			w := httptest.NewRecorder()
+
+			handler.ServeHTTP(w, r)
+
+			if w.Code != tt.wantCode {
+				t.Errorf("GET %s code = %d, want %d", tt.endpoint, w.Code, tt.wantCode)
 			}
 		})
 	}
