@@ -2,8 +2,8 @@ package config_test
 
 import (
 	"os"
-	"testing"
 	"path/filepath"
+	"testing"
 
 	"mygo/internal/config"
 )
@@ -38,13 +38,13 @@ func TestLoad(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("MYGO_ROOT", tt.envValue)
+			t.Setenv("MYGO_ROOT_DIR", tt.envValue)
 			got, err := config.Load()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ; got != tt.want {
-				t.Errorf("Load() = %v, want %v", got, tt.want)
+			if got.RootDir != tt.want {
+				t.Errorf("Load() = %v, want %v", got.RootDir, tt.want)
 			}
 		})
 	}
