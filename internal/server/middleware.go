@@ -1,11 +1,9 @@
 package server
 
 import (
-	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"net/url"
+	"os"
 	"time"
 )
 
@@ -38,8 +36,7 @@ func (sr *statusRecorder) WriteHeader(statuscode int) {
 }
 
 func loggingMiddleware(logWriter io.Writer) func(next http.Handler) http.Handler {
-	jsonHandler := slog.NewJSONHandler(logWriter, &slog.HandlerOptions{Level: slog.LevelDebug})
-	logger := slog.New(jsonHandler)
+	logger := newLogger(os.Stdout, logWriter)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,27 +45,12 @@ func loggingMiddleware(logWriter io.Writer) func(next http.Handler) http.Handler
 
 			next.ServeHTTP(sr, r)
 
-			rawURI := r.URL.RequestURI()
-			displayURI, err := url.PathUnescape(rawURI)
-			if err != nil {
-				displayURI = rawURI
-			}
-			duration := time.Since(start)
-			fmt.Printf("INFO:     %s - \"%s %s %s\" %d %s (%v)\n",
-				r.RemoteAddr,
-				r.Method,
-				displayURI,
-				r.Proto,
-				sr.code,
-				http.StatusText(sr.code),
-				duration.Round(time.Microsecond),
-			)
 			logger.Info("http request",
 				"method", r.Method,
 				"path", r.URL.RequestURI(),
 				"protocol", r.Proto,
 				"status", sr.code,
-				"duration", duration,
+				"duration", time.Since(start),
 				"remote", r.RemoteAddr,
 			)
 		})
