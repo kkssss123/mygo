@@ -1,9 +1,9 @@
 package server
 
 import (
-	"io"
+	"log/slog"
 	"net/http"
-	"os"
+	"runtime/debug"
 	"time"
 )
 
@@ -35,9 +35,7 @@ func (sr *statusRecorder) WriteHeader(statuscode int) {
 	sr.ResponseWriter.WriteHeader(statuscode)
 }
 
-func loggingMiddleware(logWriter io.Writer) func(next http.Handler) http.Handler {
-	logger := newLogger(os.Stdout, logWriter)
-
+func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -53,6 +51,30 @@ func loggingMiddleware(logWriter io.Writer) func(next http.Handler) http.Handler
 				"duration", time.Since(start),
 				"remote", r.RemoteAddr,
 			)
+		})
+	}
+}
+
+func recoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if err := recover(); err != nil {
+					if err == http.ErrAbortHandler {
+						panic(err)
+					}
+					logger.Error("panic recovered",
+						"error", err,
+						"method", r.Method,
+						"path", r.URL.RequestURI(),
+						"remote", r.RemoteAddr,
+						"stack", string(debug.Stack()),
+					)
+					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+				}
+			}()
+
+			next.ServeHTTP(w, r)
 		})
 	}
 }

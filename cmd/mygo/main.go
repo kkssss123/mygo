@@ -12,6 +12,12 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatalf("server exited with error: %v", err)
+	}
+}
+
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("failed to load configuration: %v", err)
@@ -34,9 +40,10 @@ func main() {
 	defer root.Close()
 
 	st := storage.New(root.FS())
-	srv := server.New(st, logFile)
+	logger := server.NewLogger(os.Stdout, logFile)
+	srv := server.New(st, logger)
 
 	log.Println("Server listening on :8080")
 	log.Printf("Log file at %s", cfg.LogPath)
-	log.Fatal(http.ListenAndServe("0.0.0.0:8080", srv.Handler()))
+	return http.ListenAndServe("0.0.0.0:8080", srv.Handler())
 }

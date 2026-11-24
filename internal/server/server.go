@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strings"
@@ -17,17 +18,17 @@ import (
 var assets embed.FS
 
 type Server struct {
-	storage   *storage.Storage
-	logWriter io.Writer
+	storage *storage.Storage
+	logger  *slog.Logger
 }
 
-func New(storage *storage.Storage, logWriter io.Writer) *Server {
-	if logWriter == nil {
-		logWriter = io.Discard
+func New(storage *storage.Storage, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = NewLogger(io.Discard, io.Discard)
 	}
 	return &Server{
 		storage: storage,
-		logWriter: logWriter,
+		logger:  logger,
 	}
 }
 
@@ -41,7 +42,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(subFS))
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
 	mux.HandleFunc("GET /api/files", s.DownloadFile)
-	return loggingMiddleware(s.logWriter)(mux)
+	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))
 }
 
 func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
