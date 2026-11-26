@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -19,14 +22,17 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		log.Fatalf("server exited with error: %v", err)
 	}
 }
 
-func run() error {
-	cfg, err := config.Load()
+func run(args []string) error {
+	cfg, err := config.Load(args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
 		log.Fatalf("failed to load configuration: %v", err)
 	}
 
@@ -48,10 +54,13 @@ func run() error {
 
 	st := storage.New(root.FS())
 	logger := server.NewLogger(os.Stdout, logFile)
-	app := server.New(st, logger)
+	app := server.New(st, logger, cfg.Dev)
+	if cfg.Dev {
+		logger.Warn("Running in DEV mode: serving static files from internal/server/static")
+	}
 
 	srv := http.Server{
-		Addr:              ":8080",
+		Addr:              net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
 		Handler:           app.Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -66,7 +75,14 @@ func run() error {
 	serverErr := make(chan error, 1)
 	go func() {
 		logger.Info(fmt.Sprintf("Server listening on %s (log file: %s)", srv.Addr, cfg.LogPath))
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+
+		var err error
+		if cfg.TLSCert != "" {
+			err = srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()

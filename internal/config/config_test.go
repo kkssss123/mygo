@@ -53,7 +53,7 @@ func TestLoad(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("MYGO_ROOT_DIR", tt.envRoot)
 			t.Setenv("MYGO_LOG_FILE", tt.envLog)
-			got, err := config.Load()
+			got, err := config.Load([]string{})
 			if err != nil {
 				t.Fatalf("Load() unexpected error: %v", err)
 			}

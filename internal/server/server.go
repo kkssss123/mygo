@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 
 	"mygo/internal/storage"
@@ -20,26 +21,35 @@ var assets embed.FS
 type Server struct {
 	storage *storage.Storage
 	logger  *slog.Logger
+	dev     bool
 }
 
-func New(storage *storage.Storage, logger *slog.Logger) *Server {
+func New(storage *storage.Storage, logger *slog.Logger, dev bool) *Server {
 	if logger == nil {
 		logger = NewLogger(io.Discard, io.Discard)
 	}
 	return &Server{
 		storage: storage,
 		logger:  logger,
+		dev:     dev,
 	}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	subFS, err := fs.Sub(assets, "static")
-	if err != nil {
-		panic(err)
+	var staticFS fs.FS
+	if s.dev {
+		staticFS = os.DirFS("internal/server/static")
+	} else {
+		subFS, err := fs.Sub(assets, "static")
+		if err != nil {
+			panic(err)
+		}
+		staticFS = subFS
 	}
-	mux.Handle("GET /", http.FileServerFS(subFS))
+	
+	mux.Handle("GET /", http.FileServerFS(staticFS))
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
 	mux.HandleFunc("GET /api/files", s.DownloadFile)
 	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))

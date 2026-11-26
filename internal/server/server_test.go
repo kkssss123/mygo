@@ -64,7 +64,7 @@ func TestReadEntries(t *testing.T) {
 		},
 	}
 
-	srv := server.New(st, nil)
+	srv := server.New(st, nil, false)
 	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestDownloadFile(t *testing.T) {
 		},
 	}
 
-	srv := server.New(st, nil)
+	srv := server.New(st, nil, false)
 	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,7 +204,7 @@ func TestStorageErrorMapping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := storage.New(testutil.ErrFS{Err: tt.err})
-			handler := server.New(st, nil).Handler()
+			handler := server.New(st, nil, false).Handler()
 
 			r := httptest.NewRequest(http.MethodGet, tt.endpoint, nil)
 			w := httptest.NewRecorder()

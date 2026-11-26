@@ -1,39 +1,99 @@
 package config
 
 import (
+	"flag"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 type Config struct {
-	RootDir string
-	LogPath string
+	RootDir   string
+	LogPath   string
+	Host      string
+	Port      int
+	PublicURL string
+	TLSCert   string
+	TLSKey    string
+	Dev       bool
 }
 
-func Load() (Config, error) {
+func Load(args []string) (Config, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return Config{}, err
 	}
 
-	root := os.Getenv("MYGO_ROOT_DIR")
-	if !filepath.IsAbs(root) {
-		root = filepath.Join(cwd, root)
+	port := 8080
+	if v := os.Getenv("MYGO_PORT"); v != "" {
+		port, err = strconv.Atoi(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid MYGO_PORT: %w", err)
+		}
 	}
 
-	logPath := os.Getenv("MYGO_LOG_FILE")
-	if logPath == "" {
+	dev := false
+	if v := os.Getenv("MYGO_DEV"); v != "" {
+		dev, err = strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid MYGO_DEV: %w", err)
+		}
+	}
+
+	var cfg Config
+	fs := flag.NewFlagSet("MyGo", flag.ContinueOnError)
+	fs.StringVar(&cfg.RootDir, "root", os.Getenv("MYGO_ROOT_DIR"), "root directory (env: MYGO_ROOT_DIR)")
+	fs.StringVar(&cfg.LogPath, "log", os.Getenv("MYGO_LOG_FILE"), "log file path (env: MYGO_LOG_FILE)")
+	fs.StringVar(&cfg.Host, "host", os.Getenv("MYGO_HOST"), "bind host (env: MYGO_HOST)")
+	fs.IntVar(&cfg.Port, "port", port, "server port (env: MYGO_PORT)")
+	fs.StringVar(&cfg.PublicURL, "public-url", os.Getenv("MYGO_PUBLIC_URL"), "public URL for QR/console (env: MYGO_PUBLIC_URL)")
+	fs.StringVar(&cfg.TLSCert, "tls-cert", os.Getenv("MYGO_TLS_CERT"), "TLS cert path (env: MYGO_TLS_CERT)")
+	fs.StringVar(&cfg.TLSKey, "tls-key", os.Getenv("MYGO_TLS_KEY"), "TLS key path (env: MYGO_TLS_KEY)")
+	fs.BoolVar(&cfg.Dev, "dev", dev, "enable dev mode (env: MYGO_DEV)")
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+
+	if !filepath.IsAbs(cfg.RootDir) {
+		cfg.RootDir = filepath.Join(cwd, cfg.RootDir)
+	}
+	if cfg.TLSCert != "" && !filepath.IsAbs(cfg.TLSCert) {
+		cfg.TLSCert = filepath.Join(cwd, cfg.TLSCert)
+	}
+	if cfg.TLSKey != "" && !filepath.IsAbs(cfg.TLSKey) {
+		cfg.TLSKey = filepath.Join(cwd, cfg.TLSKey)
+	}
+
+	if cfg.LogPath == "" {
 		cacheDir, err := os.UserCacheDir()
 		if err != nil {
 			cacheDir = os.TempDir()
 		}
-		logPath = filepath.Join(cacheDir, "mygo", "mygo.log")
-	} else if !filepath.IsAbs(logPath) {
-		logPath = filepath.Join(cwd, logPath)
+		cfg.LogPath = filepath.Join(cacheDir, "mygo", "mygo.log")
+	} else if !filepath.IsAbs(cfg.LogPath) {
+		cfg.LogPath = filepath.Join(cwd, cfg.LogPath)
 	}
 
-	return Config{
-		RootDir: root,
-		LogPath: logPath,
-	}, nil
+	if cfg.Port < 1 || cfg.Port > 65535 {
+		return Config{}, fmt.Errorf("invalid port: %d", cfg.Port)
+	}
+
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return Config{}, fmt.Errorf("both tls-cert and tls-key must be empty or provided")
+	}
+
+	if cfg.PublicURL != "" {
+		u, err := url.Parse(cfg.PublicURL)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return Config{}, fmt.Errorf("invalid public-url %q: must include scheme and host (e.g. http://192.168.0.1:8080)", cfg.PublicURL)
+		}
+		if cfg.TLSCert != "" && u.Scheme != "https" {
+			return Config{}, fmt.Errorf("public-url must use https scheme when TLS is enabled")
+		}
+	}
+
+	return cfg, nil
 }
