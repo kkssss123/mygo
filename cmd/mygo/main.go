@@ -1,10 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"mygo/internal/config"
 	"mygo/internal/server"
@@ -41,9 +48,43 @@ func run() error {
 
 	st := storage.New(root.FS())
 	logger := server.NewLogger(os.Stdout, logFile)
-	srv := server.New(st, logger)
+	app := server.New(st, logger)
 
-	log.Println("Server listening on :8080")
-	log.Printf("Log file at %s", cfg.LogPath)
-	return http.ListenAndServe("0.0.0.0:8080", srv.Handler())
+	srv := http.Server{
+		Addr:              ":8080",
+		Handler:           app.Handler(),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      0,
+		IdleTimeout:       60 * time.Second,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info(fmt.Sprintf("Server listening on %s (log file: %s)", srv.Addr, cfg.LogPath))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
+	}()
+
+	select {
+	case err = <-serverErr:
+		return fmt.Errorf("server error: %w", err)
+	case <-ctx.Done():
+		stop()
+		logger.Info("Shutting down... (press Ctrl+C again to force quit)")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err = srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("server shutdown: %w", err)
+	}
+
+	logger.Info("Server stopped successfully")
+	return nil
 }
