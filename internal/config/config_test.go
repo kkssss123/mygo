@@ -20,48 +20,191 @@ func TestLoad(t *testing.T) {
 	}
 
 	tests := []struct {
-		name        string
-		envRoot     string
-		envLog      string
-		wantRootDir string
-		wantLogPath string
+		name string
+		envs map[string]string
+		args []string
+		want config.Config
 	}{
 		{
-			name:        "env set with absolute path returns as is",
-			envRoot:     filepath.Join(cwd, "mygo"),
-			envLog:      filepath.Join(cwd, "mygo.log"),
-			wantRootDir: filepath.Join(cwd, "mygo"),
-			wantLogPath: filepath.Join(cwd, "mygo.log"),
+			name:        "defaults when neither env nor flags are set",
+			envs: map[string]string{},
+			args: nil,
+			want: config.Config{
+				RootDir:   cwd,
+				LogPath:   filepath.Join(cacheDir, "mygo", "mygo.log"),
+				Host:      "",
+				Port:      8080,
+				PublicURL: "",
+				TLSCert:   "",
+				TLSKey:    "",
+				Dev:       false,
+			},
 		},
 		{
-			name:        "env set with relative path converts to absolute",
-			envRoot:     "relative/root",
-			envLog:      "relative/log",
-			wantRootDir: filepath.Join(cwd, "relative", "root"),
-			wantLogPath: filepath.Join(cwd, "relative", "log"),
+			name: "env set with absolute path returns as is",
+			envs: map[string]string{
+				"MYGO_ROOT_DIR":   filepath.Join(cwd, "mygo"),
+				"MYGO_LOG_FILE":   filepath.Join(cwd, "mygo.log"),
+				"MYGO_HOST":       "127.0.0.1",
+				"MYGO_PORT":       "9090",
+				"MYGO_PUBLIC_URL": "https://192.168.0.10:9090",
+				"MYGO_TLS_CERT":   filepath.Join(cwd, "cert.pem"),
+				"MYGO_TLS_KEY":    filepath.Join(cwd, "key.pem"),
+				"MYGO_DEV":        "true",
+			},
+			args: nil,
+			want: config.Config{
+				RootDir:   filepath.Join(cwd, "mygo"),
+				LogPath:   filepath.Join(cwd, "mygo.log"),
+				Host:      "127.0.0.1",
+				Port:      9090,
+				PublicURL: "https://192.168.0.10:9090",
+				TLSCert:   filepath.Join(cwd, "cert.pem"),
+				TLSKey:    filepath.Join(cwd, "key.pem"),
+				Dev:       true,
+			},
 		},
 		{
-			name:        "env not set defaults to cwd and cache directory",
-			envRoot:     "",
-			envLog:      "",
-			wantRootDir: cwd,
-			wantLogPath: filepath.Join(cacheDir, "mygo", "mygo.log"),
+			name: "relative paths convert to absolute",
+			envs: map[string]string{
+				"MYGO_ROOT_DIR": "relative/root",
+				"MYGO_LOG_FILE": "relative/log",
+				"MYGO_TLS_CERT": "certs/cert.pem",
+				"MYGO_TLS_KEY":  "certs/key.pem",
+			},
+			args: nil,
+			want: config.Config{
+				RootDir: filepath.Join(cwd, "relative", "root"),
+				LogPath: filepath.Join(cwd, "relative", "log"),
+				Port:    8080,
+				TLSCert: filepath.Join(cwd, "certs", "cert.pem"),
+				TLSKey:  filepath.Join(cwd, "certs", "key.pem"),
+			},
 		},
+		{
+			name: "CLI flags override environment variables",
+			envs: map[string]string{
+				"MYGO_ROOT_DIR":   "env/root",
+				"MYGO_LOG_FILE":   "env/log",
+				"MYGO_HOST":       "127.0.0.1",
+				"MYGO_PORT":       "9090",
+				"MYGO_PUBLIC_URL": "http://192.168.0.10:9090",
+				"MYGO_TLS_CERT":   "env/cert.pem",
+				"MYGO_TLS_KEY":    "env/key.pem",
+				"MYGO_DEV":        "false",
+			},
+			args: []string{
+				"-root", "flag/root",
+				"-log", "flag/log",
+				"-host", "0.0.0.0",
+				"-port", "3000",
+				"-public-url", "https://mygo.local:3000",
+				"-tls-cert", "flag/cert.pem",
+				"-tls-key", "flag/key.pem",
+				"-dev",
+			},
+			want: config.Config{
+				RootDir:   filepath.Join(cwd, "flag", "root"),
+				LogPath:   filepath.Join(cwd, "flag", "log"),
+				Host:      "0.0.0.0",
+				Port:      3000,
+				PublicURL: "https://mygo.local:3000",
+				TLSCert:   filepath.Join(cwd, "flag", "cert.pem"),
+				TLSKey:    filepath.Join(cwd, "flag", "key.pem"),
+				Dev:       true,
+			},
+		},
+	}
+
+	allEnvKeys := []string{
+		"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_HOST", "MYGO_PORT",
+		"MYGO_PUBLIC_URL", "MYGO_TLS_CERT", "MYGO_TLS_KEY", "MYGO_DEV",
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("MYGO_ROOT_DIR", tt.envRoot)
-			t.Setenv("MYGO_LOG_FILE", tt.envLog)
-			got, err := config.Load([]string{})
+			for _, k := range allEnvKeys {
+				t.Setenv(k, "")
+			}
+			for k, v := range tt.envs {
+				t.Setenv(k, v)
+			}
+
+			got, err := config.Load(tt.args)
 			if err != nil {
 				t.Fatalf("Load() unexpected error: %v", err)
 			}
-			if got.RootDir != tt.wantRootDir {
-				t.Errorf("RootDir = %q, want %q", got.RootDir, tt.wantRootDir)
+			if got != tt.want {
+				t.Errorf("Load() =\n  %+v\nwant\n  %+v", got, tt.want)
 			}
-			if got.LogPath != tt.wantLogPath {
-				t.Errorf("LogPath = %q, want %q", got.LogPath, tt.wantLogPath)
+		})
+	}
+}
+
+func TestLoad_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		envs map[string]string
+		args []string
+	}{
+		{
+			name: "invalid MYGO_PORT env",
+			envs: map[string]string{"MYGO_PORT": "not-a-number"},
+		},
+		{
+			name: "invalid MYGO_DEV env",
+			envs: map[string]string{"MYGO_DEV": "not-a-bool"},
+		},
+		{
+			name: "port below range (0)",
+			args: []string{"-port", "0"},
+		},
+		{
+			name: "port above range (65536)",
+			args: []string{"-port", "65536"},
+		},
+		{
+			name: "tls-cert provided without tls-key",
+			args: []string{"-tls-cert", "cert.pem"},
+		},
+		{
+			name: "tls-key provided without tls-cert",
+			args: []string{"-tls-key", "key.pem"},
+		},
+		{
+			name: "public-url missing scheme",
+			args: []string{"-public-url", "192.168.0.10:8080"},
+		},
+		{
+			name: "public-url uses http when TLS is enabled",
+			args: []string{
+				"-tls-cert", "cert.pem",
+				"-tls-key", "key.pem",
+				"-public-url", "http://192.168.0.10:8080",
+			},
+		},
+		{
+			name: "unknown flag",
+			args: []string{"-unknown-flag"},
+		},
+	}
+
+	allEnvKeys := []string{
+		"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_HOST", "MYGO_PORT",
+		"MYGO_PUBLIC_URL", "MYGO_TLS_CERT", "MYGO_TLS_KEY", "MYGO_DEV",
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, k := range allEnvKeys {
+				t.Setenv(k, "")
+			}
+			for k, v := range tt.envs {
+				t.Setenv(k, v)
+			}
+
+			if _, err := config.Load(tt.args); err == nil {
+				t.Errorf("Load() expected error, got nil")
 			}
 		})
 	}

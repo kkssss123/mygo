@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -216,4 +218,52 @@ func TestStorageErrorMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStaticServing(t *testing.T) {
+	baseTime := time.Date(2026, 11, 27, 15, 32, 0, 0, time.Local)
+	st, _ := testutil.SetupTestStorage(t, baseTime)
+
+	tmpDir := t.TempDir()
+	staticDir := filepath.Join(tmpDir, "internal", "server", "static")
+	if err := os.MkdirAll(staticDir, 0755); err != nil {
+		t.Fatalf("failed to create temp static dir: %v", err)
+	}
+
+	const devHTML = "<h1>Hello, World!</h1>"
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte(devHTML), 0644); err != nil {
+		t.Fatalf("failed to write temp index.html: %v", err)
+	}
+
+	t.Chdir(tmpDir)
+
+	t.Run("dev mode serves files directly from disk", func(t *testing.T) {
+		handler := server.New(st, nil, true).Handler()
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want %d", w.Code, http.StatusOK)
+		}
+		if w.Body.String() != devHTML {
+			t.Errorf("body = %q, want %q", w.Body.String(), devHTML)
+		}
+	})
+
+	t.Run("production mode serves embedded assets instead of disk", func(t *testing.T) {
+		handler := server.New(st, nil, false).Handler()
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want %d", w.Code, http.StatusOK)
+		}
+		if w.Body.String() == devHTML {
+			t.Errorf("expected embedded asset, but got disk dev content")
+		}
+	})
 }
