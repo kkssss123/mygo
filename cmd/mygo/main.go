@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mdp/qrterminal/v4"
+
 	"mygo/internal/config"
 	"mygo/internal/server"
 	"mygo/internal/storage"
@@ -31,35 +33,52 @@ func run(args []string) error {
 	cfg, err := config.Load(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(0)
+			return nil
 		}
-		log.Fatalf("failed to load configuration: %v", err)
+		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(cfg.LogPath), 0755); err != nil {
-		log.Fatalf("failed to create log directory: %v", err)
-	}
-
-	logFile, err := os.OpenFile(cfg.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	logger, closeLog, err := setupLogger(cfg.LogPath)
 	if err != nil {
-		log.Fatalf("failed to open log file: %v", err)
+		return err
 	}
-	defer logFile.Close()
+	defer closeLog()
 
+	srv, closeRoot, err := setupServer(cfg, logger)
+	if err != nil {
+		return err
+	}
+	defer closeRoot()
+
+	return serveAndWait(cfg, logger, srv)
+}
+
+func setupLogger(logPath string) (*slog.Logger, func() error, error) {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		return nil, nil, fmt.Errorf("create log directory: %w", err)
+	}
+
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open log file: %w", err)
+	}
+
+	return server.NewLogger(os.Stdout, logFile), logFile.Close, nil
+}
+
+func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, func() error, error) {
 	root, err := os.OpenRoot(cfg.RootDir)
 	if err != nil {
-		log.Fatalf("failed to open %q: %v", cfg.RootDir, err)
+		return nil, nil, fmt.Errorf("open %q: %w", cfg.RootDir, err)
 	}
-	defer root.Close()
 
 	st := storage.New(root.FS())
-	logger := server.NewLogger(os.Stdout, logFile)
 	app := server.New(st, logger, cfg.Dev)
 	if cfg.Dev {
 		logger.Warn("Running in DEV mode: serving static files from internal/server/static")
 	}
 
-	srv := http.Server{
+	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)),
 		Handler:           app.Handler(),
 		ReadTimeout:       15 * time.Second,
@@ -68,19 +87,28 @@ func run(args []string) error {
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
+	return srv, root.Close, nil
+}
+
+func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) error {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
+	}
+
+	logger.Info(fmt.Sprintf("Server listening on %s (log file: %s)", srv.Addr, cfg.LogPath))
+	printURL(cfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info(fmt.Sprintf("Server listening on %s (log file: %s)", srv.Addr, cfg.LogPath))
-
 		var err error
 		if cfg.TLSCert != "" {
-			err = srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+			err = srv.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)
 		} else {
-			err = srv.ListenAndServe()
+			err = srv.Serve(ln)
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
@@ -88,7 +116,7 @@ func run(args []string) error {
 	}()
 
 	select {
-	case err = <-serverErr:
+	case err := <-serverErr:
 		return fmt.Errorf("server error: %w", err)
 	case <-ctx.Done():
 		stop()
@@ -97,10 +125,100 @@ func run(args []string) error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err = srv.Shutdown(shutdownCtx); err != nil {
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("server shutdown: %w", err)
 	}
 
 	logger.Info("Server stopped successfully")
 	return nil
+}
+
+func printURL(cfg config.Config) {
+	urls := resolveAccessURLs(cfg)
+
+	fmt.Printf("\n  Local:   %s\n", urls[0])
+	for _, u := range urls[1:] {
+		fmt.Printf("  Network: %s\n", u)
+	}
+	fmt.Println()
+
+	qrCfg := qrterminal.Config{
+		Level:      qrterminal.L,
+		HalfBlocks: true,
+		Writer:     os.Stdout,
+		QuietZone:  1,
+	}
+	qrterminal.GenerateWithConfig(urls[0], qrCfg)
+	if len(urls) > 1 {
+		fmt.Println("  If the QR code doesn't connect, try the Network URL(s) listed above.")
+	} else {
+		fmt.Println("  If it doesn't connect, check your network, firewall, or -host / -public-url flags (env vars).")
+	}
+	fmt.Println()
+}
+
+func resolveAccessURLs(cfg config.Config) []string {
+	if cfg.PublicURL != "" {
+		return []string{cfg.PublicURL}
+	}
+
+	port := strconv.Itoa(cfg.Port)
+	scheme := "http"
+	if cfg.TLSCert != "" {
+		scheme = "https"
+	}
+
+	if cfg.Host != "" && cfg.Host != "0.0.0.0" && cfg.Host != "::" {
+		return []string{fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(cfg.Host, port))}
+	}
+
+	ips := findLocalIPv4()
+	if len(ips) == 0 {
+		return []string{fmt.Sprintf("%s://%s", scheme, net.JoinHostPort("localhost", port))}
+	}
+
+	urls := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		urls = append(urls, fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip, port)))
+	}
+	return urls
+}
+
+func findLocalIPv4() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+
+	var primary, secondary []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+
+			ipv4 := ipNet.IP.To4()
+			if ipv4 == nil || !ipv4.IsPrivate() {
+				continue
+			}
+
+			if ipv4[0] == 192 || ipv4[0] == 10 {
+				primary = append(primary, ipv4.String())
+			} else {
+				secondary = append(secondary, ipv4.String())
+			}
+		}
+	}
+
+	return append(primary, secondary...)
 }
