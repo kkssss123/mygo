@@ -48,10 +48,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		staticFS = subFS
 	}
-	
+
 	mux.Handle("GET /", http.FileServerFS(staticFS))
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
-	mux.HandleFunc("GET /api/files", s.DownloadFile)
+	mux.HandleFunc("GET /api/files", s.ServeFile)
 	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))
 }
 
@@ -69,7 +69,7 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) DownloadFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ServeFile(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	stream, info, err := s.storage.OpenFile(target)
 	if err != nil {
@@ -78,12 +78,23 @@ func (s *Server) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer stream.Close()
 
+	dispType := "attachment"
+	if r.URL.Query().Get("inline") == "true" {
+		if r.Header.Get("Sec-Fetch-Dest") == "document" {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		dispType = "inline"
+		w.Header().Set("Content-Security-Policy", "script-src 'none'; object-src 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
+
 	disposition := mime.FormatMediaType(
-		"attachment",
+		dispType,
 		map[string]string{"filename": info.Name()},
 	)
 	if disposition == "" {
-		disposition = "attachment"
+		disposition = dispType
 	}
 	w.Header().Set("Content-Disposition", disposition)
 	http.ServeContent(w, r, info.Name(), info.ModTime(), stream)

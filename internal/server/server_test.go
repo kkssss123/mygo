@@ -93,7 +93,7 @@ func TestReadEntries(t *testing.T) {
 	}
 }
 
-func TestDownloadFile(t *testing.T) {
+func TestServeFile(t *testing.T) {
 	baseTime := time.Date(2026, 11, 20, 18, 04, 30, 0, time.Local)
 	st, fixtures := testutil.SetupTestStorage(t, baseTime)
 
@@ -168,6 +168,49 @@ func TestDownloadFile(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("inline mode", func(t *testing.T) {
+		t.Run("allow subresource request", func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/files?path=README.md&inline=true", nil)
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+			w := httptest.NewRecorder()
+
+			handler.ServeHTTP(w, r)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("code = %d, want %d", w.Code, http.StatusOK)
+			}
+
+			mediatype, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+			if err != nil {
+				t.Fatalf("invalid Content-Disposition header: %v", err)
+			}
+			if mediatype != "inline" || params["filename"] != "README.md" {
+				t.Errorf("Content-Disposition = %q, want inline with filename %q", w.Header().Get("Content-Disposition"), "README.md")
+			}
+			if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Errorf("X-Content-Type-Options = %q, want %q", got, "nosniff")
+			}
+			if got := w.Header().Get("Content-Security-Policy"); got != "script-src 'none'; object-src 'none'" {
+				t.Errorf("Content-Security-Policy = %q, want %q", got, "script-src 'none'; object-src 'none'")
+			}
+			if w.Body.String() != fixtures["README.md"].Content {
+				t.Errorf("body = %q, want %q", w.Body.String(), fixtures["README.md"].Content)
+			}
+		})
+
+		t.Run("reject direct document navigation", func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/files?path=README.md&inline=true", nil)
+			r.Header.Set("Sec-Fetch-Dest", "document")
+			w := httptest.NewRecorder()
+
+			handler.ServeHTTP(w, r)
+
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("code = %d, want %d", w.Code, http.StatusForbidden)
+			}
+		})
+	})
 }
 
 func TestStorageErrorMapping(t *testing.T) {

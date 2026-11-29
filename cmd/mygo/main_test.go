@@ -15,7 +15,7 @@ func TestResolveAccessURLs(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "PublicURL takes highest priority",
+			name: "public-url takes highest priority",
 			cfg: config.Config{
 				Host:      "127.0.0.1",
 				Port:      8080,
@@ -24,7 +24,7 @@ func TestResolveAccessURLs(t *testing.T) {
 			want: []string{"https://mygo.tailnet.ts.net"},
 		},
 		{
-			name: "Specific HTTP host",
+			name: "specific HTTP host",
 			cfg: config.Config{
 				Host: "127.0.0.1",
 				Port: 1839,
@@ -32,7 +32,7 @@ func TestResolveAccessURLs(t *testing.T) {
 			want: []string{"http://127.0.0.1:1839"},
 		},
 		{
-			name: "Specific HTTPS host when TLSCert is set",
+			name: "specific HTTPS host when TLSCert is set",
 			cfg: config.Config{
 				Host:    "192.168.0.10",
 				Port:    8443,
