@@ -9,19 +9,99 @@
 </head>
 <body>
 
-  <header class="bar">
+  <header id="main-bar" class="bar">
     <button id="btn-up" class="btn-up" type="button" aria-label="홈으로 이동">
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-6h4v6"/></svg>
     </button>
     <nav id="current-path" class="path" aria-label="현재 경로"></nav>
+    <button id="list-menu-btn" class="viewer-btn" type="button" aria-label="옵션" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+    </button>
+    <div id="list-menu" class="viewer-menu" role="menu" hidden>
+      <button id="list-select" class="viewer-menu-item" type="button" role="menuitem">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12.5l3 3 5-6"/></svg>
+        <span>파일 선택</span>
+      </button>
+      <button id="list-theme" class="viewer-menu-item theme-toggle" type="button" role="menuitem">
+        <svg class="theme-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        <span class="theme-label"></span>
+      </button>
+    </div>
   </header>
-
+  <header id="select-bar" class="bar select-bar" hidden>
+    <button id="select-cancel" class="viewer-btn" type="button" aria-label="선택 취소">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <span id="select-count" class="select-count" aria-live="polite">0개 선택됨</span>
+    <button id="select-all" class="select-all" type="button">전체 선택</button>
+  </header>
   <main>
     <p id="status-msg" class="status" role="status" hidden></p>
     <ul id="entry-list" class="list">
     </ul>
   </main>
 
+  <div id="action-bar" class="action-bar" hidden>
+    <button id="action-download" class="action-download" type="button" disabled>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>
+      <span>다운로드</span>
+    </button>
+  </div>
+  <div id="viewer" class="viewer" role="dialog" aria-modal="true" aria-label="파일 보기" hidden>
+    <header class="viewer-bar">
+      <button id="viewer-close" class="viewer-btn" type="button" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="viewer-title">
+        <span id="viewer-name" class="viewer-name"></span>
+        <span id="viewer-count" class="viewer-count"></span>
+      </div>
+      <button id="viewer-menu-btn" class="viewer-btn" type="button" aria-label="옵션" aria-haspopup="menu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+      </button>
+      <div id="viewer-menu" class="viewer-menu" role="menu" hidden>
+        <a id="viewer-download" class="viewer-menu-item" role="menuitem">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>
+          <span>다운로드</span>
+        </a>
+        <button id="viewer-mode" class="viewer-menu-item" type="button" role="menuitem">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="8" rx="1.5"/><rect x="5" y="13" width="14" height="8" rx="1.5"/></svg>
+          <span id="viewer-mode-label">세로로 보기</span>
+        </button>
+        <button id="viewer-spread" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1.5"/><rect x="13" y="5" width="8" height="14" rx="1.5"/></svg>
+          <span>2장씩 보기</span>
+          <span class="viewer-check" aria-hidden="true"></span>
+        </button>
+        <button id="viewer-rtl" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H5"/><path d="M10 7l-5 5 5 5"/></svg>
+          <span>좌우반전</span>
+          <span class="viewer-check" aria-hidden="true"></span>
+        </button>
+        <button id="viewer-fullscreen" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+          <span>전체화면 전환</span>
+          <span class="viewer-check" aria-hidden="true"></span>
+        </button>
+        <button id="viewer-theme" class="viewer-menu-item theme-toggle" type="button" role="menuitem">
+          <svg class="theme-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span class="theme-label"></span>
+        </button>
+      </div>
+    </header>
+    <div id="viewer-stage" class="viewer-stage">
+      <div id="viewer-slides" class="viewer-slides"></div>
+      <span class="viewer-edge viewer-edge-left" aria-hidden="true"></span>
+      <span class="viewer-edge viewer-edge-right" aria-hidden="true"></span>
+      <button id="viewer-prev" class="viewer-nav viewer-nav-prev" type="button" aria-label="이전 파일">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <button id="viewer-next" class="viewer-nav viewer-nav-next" type="button" aria-label="다음 파일">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+    </div>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="app.js" defer></script>
 </body>
 </html>

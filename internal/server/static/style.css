@@ -25,8 +25,30 @@
           "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
 }
 
+/* 사용자가 고른 테마는 html[data-theme]로, 고르지 않았으면 시스템 설정을 따른다. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1318;
+  --surface: #171c23;
+  --text: #e5e9f0;
+  --muted: #8b97a8;
+  --line: #262d37;
+  --press: #202733;
+  --accent: #7aa5ff;
+  --folder: #d9a441;
+  --file: #6f85a3;
+  --error: #ff7b86;
+  --c-pdf: #ef5b5b;
+  --c-epub: #7479f0;
+  --c-text: #2bbdb9;
+  --c-image: #4cc26a;
+  --c-video: #ee5c92;
+  --c-audio: #a583fa;
+  --c-archive: #5b9cf5;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     --bg: #0f1318;
     --surface: #171c23;
     --text: #e5e9f0;
@@ -46,7 +68,6 @@
     --c-archive: #5b9cf5;
   }
 }
-
 /* ---------- 기본 ---------- */
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -242,16 +263,92 @@ main {
   transform: rotate(45deg);
 }
 
-/* 파일: 오른쪽 "받기" 배지 */
-.is-file::after {
-  content: "받기";
+/* ---------- 파일 선택 모드 ---------- */
+.check { display: none; }
+.is-selecting .check {
+  display: block;
   flex: none;
-  padding: 3px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 12px;
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--muted);
+  border-radius: 7px;
 }
+.is-selecting .is-dir { opacity: 0.4; cursor: default; }
+.is-selected .check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.is-selected .check::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 2px;
+  width: 6px;
+  height: 12px;
+  border-right: 2.5px solid var(--surface);
+  border-bottom: 2.5px solid var(--surface);
+  transform: rotate(45deg);
+}
+.list > li.is-selected { background: var(--press); }
+.select-count {
+  flex: 1;
+  min-width: 0;
+  padding-left: 4px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.select-all {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+.select-all:active { background: var(--press); }
+.select-all:disabled { opacity: 0.4; cursor: default; }
+.action-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  padding: 10px max(12px, env(safe-area-inset-right, 0px))
+           calc(10px + env(safe-area-inset-bottom, 0px))
+           max(12px, env(safe-area-inset-left, 0px));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.action-download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 720px;
+  min-height: 52px;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--surface);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.action-download:disabled { opacity: 0.4; cursor: default; }
+.action-download:not(:disabled):active { opacity: 0.85; }
+/* 범위 선택 드래그 */
+.list > li.is-drag-anchor { box-shadow: inset 0 0 0 2px var(--accent); }
+/* 범위 선택 드래그가 시작되면 브라우저가 터치 제스처를 가로채지 못하게 하고, 끝나면 클래스와 함께 해제된다. */
+.is-range-dragging, .is-range-dragging * { touch-action: none; }
+html.select-mode main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
 
 /* ---------- 아이콘 (이미지/폰트 없이 CSS로만) ---------- */
 .icon {
@@ -312,8 +409,11 @@ main {
   .list { border-radius: 0 0 12px 12px; }
   .list > li:last-child { border-bottom: 0; }
 }
+@media (min-width: 769px) {
+  :root[data-theme="dark"] body { box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4); }
+}
 @media (min-width: 769px) and (prefers-color-scheme: dark) {
-  body { box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4); }
+  :root:not([data-theme]) body { box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4); }
 }
 
 /* ---------- 모바일 (768px 이하): 화면 전체 사용 ---------- */
@@ -347,6 +447,355 @@ main {
 .icon-video { color: var(--c-video); }
 .icon-audio { color: var(--c-audio); }
 .icon-archive { color: var(--c-archive); }
+
+/* ---------- 파일 뷰어 (같은 탭 오버레이) ---------- */
+html.viewer-open { overflow: hidden; }
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.viewer-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(var(--bar-h) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px)
+           max(8px, env(safe-area-inset-right, 0px))
+           0
+           max(8px, env(safe-area-inset-left, 0px));
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  transition: transform 0.2s ease, opacity 0.2s ease, visibility 0.2s;
+}
+/* 다른 규칙(position/display 지정)에 밀리지 않도록 !important로 확실히 가린다. */
+.viewer.is-chrome-hidden .viewer-bar {
+  transform: translateY(-100%) !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.viewer-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+}
+.viewer-btn:active { background: var(--press); }
+.viewer-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+}
+/* 말줄임 없이 손가락으로 좌우로 밀어 전체 이름을 읽는다. */
+.viewer-name {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  font-size: 15px;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+.viewer-name::-webkit-scrollbar { display: none; }
+.viewer-count { color: var(--muted); font-size: 12px; }
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: pan-y pinch-zoom;
+}
+.viewer-slides { position: absolute; inset: 0; }
+.slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.slide img, .slide video {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.slide audio { width: min(90%, 480px); }
+.slide.is-fallback {
+  flex-direction: column;
+  gap: 20px;
+}
+.slide-msg {
+  margin: 0;
+  padding: 0 24px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 15px;
+}
+.slide-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 0 28px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.slide-download:active { opacity: 0.85; }
+/* 터치 기기: 양쪽 가장자리에서도 스와이프/탭을 받는다. */
+.viewer-edge { display: none; }
+@media (pointer: coarse) {
+  .viewer-edge {
+    display: block;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 44px;
+    z-index: 2;
+  }
+  .viewer-edge-left { left: 0; }
+  .viewer-edge-right { right: 0; }
+}
+/* 마우스 기기: 좌우 화살표 버튼 */
+.viewer-nav { display: none; }
+@media (pointer: fine) {
+  .viewer-nav {
+    position: absolute;
+    top: 50%;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    margin-top: -24px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+    cursor: pointer;
+  }
+  .viewer-nav:hover:not(:disabled) { background: var(--press); }
+  .viewer-nav:disabled { opacity: 0.3; cursor: default; }
+  .viewer-nav-prev { left: 20px; }
+  .viewer-nav-next { right: 28px; }
+}
+
+/* 옵션 메뉴 */
+.viewer-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: max(8px, env(safe-area-inset-right, 0px));
+  width: max-content;
+  min-width: 160px;
+  max-width: 220px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+.viewer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  white-space: nowrap;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.viewer-menu-item:active { background: var(--press); }
+.viewer-menu-item:disabled { opacity: 0.35; cursor: default; }
+.viewer-menu-item:disabled:active { background: transparent; }
+.viewer-menu-item > span:not(.viewer-check) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.viewer-check {
+  flex: none;
+  width: 14px;
+  height: 8px;
+  margin-right: 2px;
+  border-left: 2.5px solid var(--accent);
+  border-bottom: 2.5px solid var(--accent);
+  transform: translateY(-2px) rotate(-45deg);
+  opacity: 0;
+}
+[aria-checked="true"] > .viewer-check { opacity: 1; }
+@media (hover: hover) {
+  .viewer-menu-item:hover:not(:disabled) { background: var(--press); }
+}
+/* 텍스트: 상단바에 가려지지 않도록 위쪽 여백 */
+.slide.is-text {
+  align-items: stretch;
+  justify-content: stretch;
+  padding-top: calc(var(--bar-h) + env(safe-area-inset-top, 0px));
+}
+.slide.is-text > .slide-msg { align-self: center; margin: 0 auto; }
+.text-view {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px))
+           max(16px, env(safe-area-inset-left, 0px));
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK KR", monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 4;
+  -webkit-overflow-scrolling: touch;
+}
+/* 가로 보기 2장씩: 가운데에서 맞닿게 붙인다 */
+.slide.is-spread { gap: 0; }
+.slide.is-spread img {
+  width: 50%;
+  height: 100%;
+  max-width: 50%;
+}
+.slide.is-spread img:first-child { object-position: right center; }
+.slide.is-spread img:last-child { object-position: left center; }
+/* 좌우반전: [다음 | 현재] 순서로 배치 */
+.slide.is-spread.is-rtl { flex-direction: row-reverse; }
+.slide.is-spread.is-rtl img:first-child { object-position: left center; }
+.slide.is-spread.is-rtl img:last-child { object-position: right center; }
+/* 동영상: 탭 영역 오버레이를 쓰지 않고 상단바는 항상 표시. 영상이 상단바에 가려지지 않게 여백 */
+.slide.is-video { padding-top: calc(var(--bar-h) + env(safe-area-inset-top, 0px)); }
+.viewer.is-video .viewer-edge { display: none !important; }
+/* 세로 보기: 이미지를 이어서 스크롤 */
+.slide.is-vertical {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(var(--bar-h) + env(safe-area-inset-top, 0px)) 0 env(safe-area-inset-bottom, 0px);
+}
+.vpage {
+  max-width: 900px;
+  min-height: 60vh;
+  margin: 0 auto;
+}
+.vpage.loaded { min-height: 0; }
+.vpage.is-error {
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+.slide.is-vertical .vpage img {
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: none;
+}
+.viewer.is-vertical .viewer-nav,
+.viewer.is-vertical .viewer-edge { display: none; }
+.viewer.is-chrome-hidden .viewer-nav { opacity: 0; pointer-events: none; }
+
+/* ---------- 모바일 가로 보기: 문서 스크롤로 주소창 숨김 ----------
+   뷰어를 고정 오버레이로 가두지 않고, 목록을 숨긴 뒤 문서 자체를 살짝 스크롤 가능하게 만든다.
+   스테이지는 sticky로 붙잡아 주소창이 사라져도 이미지가 흔들리지 않는다. */
+@media (pointer: coarse) {
+  html.viewer-open.viewer-doc { overflow: auto; }
+  html.viewer-doc .bar,
+  html.viewer-doc main { display: none; }
+  html.viewer-doc body {
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--bg);
+  }
+  html.viewer-doc .viewer {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    display: block;
+    min-height: calc(100vh + 80px);
+  }
+  html.viewer-doc .viewer-bar { position: fixed; }
+  html.viewer-doc .viewer-stage {
+    position: sticky;
+    inset: auto;
+    top: 0;
+    height: 100vh;
+    height: 100dvh;
+  }
+}
+
+/* ---------- 토스트 / 길게 누르기 ---------- */
+/* 롱프레스 시 브라우저 기본 콜아웃, 링크 드래그 미리보기, 텍스트 선택을 막는다. */
+.entry,
+.entry * {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.entry img, .entry svg { pointer-events: none; }
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 200;
+  max-width: min(90vw, 560px);
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: rgba(20, 24, 32, 0.92);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: center;
+  word-break: break-all;
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: toast-in 0.15s ease-out;
+}
+html.select-mode .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
 
 /* ---------- 모션 최소화 ---------- */
 @media (prefers-reduced-motion: reduce) {

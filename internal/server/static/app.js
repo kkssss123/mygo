@@ -1,3 +1,59 @@
+// ---------- 테마 (라이트/다크) ----------
+const THEME_KEY = "mygo-theme";
+const THEME_ICONS = {
+    // 현재 다크 → 라이트로 전환하는 버튼에는 해, 현재 라이트 → 다크로 전환하는 버튼에는 달
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',
+    moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+};
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+function storedTheme() {
+    try {
+        const v = localStorage.getItem(THEME_KEY);
+        return v === "dark" || v === "light" ? v : "";
+    } catch (e) {
+        return "";
+    }
+}
+
+function activeTheme() {
+    return document.documentElement.dataset.theme || (darkQuery.matches ? "dark" : "light");
+}
+
+function renderThemeButtons() {
+    const dark = activeTheme() === "dark";
+    document.querySelectorAll(".theme-toggle").forEach((btn) => {
+        btn.querySelector(".theme-label").textContent = dark ? "라이트 모드로 전환" : "다크 모드로 전환";
+        btn.querySelector(".theme-icon").innerHTML = dark ? THEME_ICONS.sun : THEME_ICONS.moon;
+    });
+}
+
+function setTheme(theme, save) {
+    document.documentElement.dataset.theme = theme;
+    if (save) {
+        try { localStorage.setItem(THEME_KEY, theme); } catch (e) { /* 저장 불가 환경은 무시 */ }
+    }
+    renderThemeButtons();
+}
+
+// 저장된 값이 없으면 시스템 설정을 따르고, 시스템 설정이 바뀌면 함께 바뀐다.
+if (storedTheme()) document.documentElement.dataset.theme = storedTheme();
+else delete document.documentElement.dataset.theme;
+renderThemeButtons();
+darkQuery.addEventListener?.("change", () => {
+    if (!storedTheme()) {
+        delete document.documentElement.dataset.theme;
+        renderThemeButtons();
+    }
+});
+document.querySelectorAll(".theme-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        setTheme(activeTheme() === "dark" ? "light" : "dark", true);
+        closeMenu();
+        closeListMenu();
+    });
+});
+
 let currentPath = "";
 
 const entryList = document.getElementById("entry-list");
@@ -6,6 +62,7 @@ const btnUp = document.getElementById("btn-up");
 
 const statusMsg = document.getElementById("status-msg");
 let loadSeq = 0;
+let currentEntries = [];
 
 // 브라우저가 뒤로가기/새로고침 시 이전 스크롤을 복원하지 않도록 직접 관리
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
@@ -14,8 +71,15 @@ function pathFromUrl() {
     return new URLSearchParams(location.search).get("path") || "";
 }
 
-function urlForPath(path) {
-    return path ? `?path=${encodeURIComponent(path).replace(/%2F/g, "/")}` : location.pathname;
+function fileFromUrl() {
+    return new URLSearchParams(location.search).get("file") || "";
+}
+
+function urlForPath(path, file = "") {
+    const q = [];
+    if (path) q.push(`path=${encodeURIComponent(path).replace(/%2F/g, "/")}`);
+    if (file) q.push(`file=${encodeURIComponent(file)}`);
+    return q.length ? `?${q.join("&")}` : location.pathname;
 }
 
 // push: true면 히스토리에 새 항목 추가, false면 추가하지 않음(popstate/초기 로드)
@@ -37,11 +101,15 @@ async function loadEntries(path, push = true) {
     if (seq !== loadSeq) return;
     statusMsg.hidden = true;
     const changed = path !== currentPath;
+    if (changed) setSelectMode(false); // 폴더가 바뀌면 선택 모드를 끝낸다.
     currentPath = path;
     if (push && changed) history.pushState({ path }, "", urlForPath(path));
     renderBreadcrumb();
     btnUp.disabled = currentPath === "";
+    currentEntries = entries;
+    selectedNames.clear();
     renderEntries(entries);
+    updateSelectUi();
     resetScroll();
 }
 
@@ -90,9 +158,20 @@ function renderBreadcrumb() {
 
 btnUp.addEventListener("click", () => loadEntries(""));
 
-window.addEventListener("popstate", (e) => {
-    loadEntries(e.state && typeof e.state.path === "string" ? e.state.path : pathFromUrl(), false);
+window.addEventListener("popstate", () => {
+    applyLocation(pathFromUrl(), fileFromUrl());
 });
+
+async function applyLocation(path, file) {
+    if (!file) closeViewer();
+    if (path !== currentPath) {
+        await loadEntries(path, false);
+        if (path !== currentPath) return;
+    }
+    if (file) {
+        if (!openViewer(file, false)) closeViewer();
+    }
+}
 
 // ---------- 파일 종류별 아이콘 (인라인 SVG, 28x28) ----------
 const FILE_KIND_BY_EXT = {
@@ -184,6 +263,7 @@ function buildInfo(entry) {
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = entry.name;
+    name.dataset.full = entry.name; // 중간 말줄임/토스트용 전체 이름
     info.append(name);
 
     const meta = document.createElement("span");
@@ -202,8 +282,414 @@ function buildInfo(entry) {
     return info;
 }
 
+const DOWNLOAD_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+    '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>';
+
+// ---------- 중간 말줄임 ----------
+const ELLIPSIS = "...";
+let measureCtx = null;
+
+function middleEllipsis(full, maxWidth, measure) {
+    if (measure(full) <= maxWidth) return full;
+    const dot = full.lastIndexOf(".");
+    const extLen = dot > 0 ? full.length - dot : 0; // 점 포함 확장자 길이
+    const chars = Array.from(full);
+    const fits = (n) => {
+        const tail = Math.min(n - 1, Math.max(extLen + 3, Math.round(n * 0.4)));
+        const head = n - tail;
+        return chars.slice(0, head).join("") + ELLIPSIS + chars.slice(chars.length - tail).join("");
+    };
+    let lo = 2, hi = chars.length - 1, best = fits(2);
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const s = fits(mid);
+        if (measure(s) <= maxWidth) {
+            best = s;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return best;
+}
+
+// 각 이름 칸의 실제 너비에 맞춰 다시 계산한다. 읽기와 쓰기를 분리해 레이아웃 재계산을 줄인다.
+function fitNames() {
+    const els = Array.from(entryList.querySelectorAll(".name[data-full]"));
+    if (els.length === 0) return;
+    const widths = els.map((el) => el.clientWidth);
+    if (!widths.some((w) => w > 0)) return; // 목록이 숨겨진 상태(뷰어 문서 모드)
+    const cs = getComputedStyle(els[0]);
+    if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+    measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const measure = (s) => measureCtx.measureText(s).width;
+    els.forEach((el, i) => {
+        if (widths[i] <= 0) return;
+        const next = middleEllipsis(el.dataset.full, widths[i] - 2, measure);
+        if (el.textContent !== next) el.textContent = next;
+    });
+}
+
+let fitQueued = false;
+function scheduleFit() {
+    if (fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => {
+        fitQueued = false;
+        fitNames();
+    });
+}
+
+if ("ResizeObserver" in window) new ResizeObserver(scheduleFit).observe(entryList);
+window.addEventListener("resize", scheduleFit);
+
+// ---------- 길게 누르기: 전체 이름 토스트 ----------
+const toastEl = document.getElementById("toast");
+const LONG_PRESS_MS = 500;
+const LONG_PRESS_MOVE = 10;
+let toastTimer = null;
+let lpTimer = null;
+let lpStart = null;
+let lpFired = false;
+let lastTouchAt = 0;
+
+function showToast(message) {
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2500);
+}
+
+function cancelLongPress() {
+    clearTimeout(lpTimer);
+    lpTimer = null;
+}
+
+// ---------- 선택 모드: 꾹 누르고 드래그하는 범위 선택 ----------
+const RANGE_PRESS_MS = 400;
+const RANGE_EDGE = 50;      // 상/하단 자동 스크롤 감지 영역(px)
+const RANGE_MAX_SPEED = 16; // 프레임당 최대 스크롤(px)
+let rangeDrag = null;
+
+function liIndex(li) {
+    return Array.prototype.indexOf.call(entryList.children, li);
+}
+
+function clamp(v, lo, hi) {
+    return Math.min(Math.max(v, lo), hi);
+}
+
+// 시작 항목의 반전 상태(state)를 anchor~current 범위에 적용한다. 범위 밖은 드래그 시작 전 상태로 되돌린다.
+function applyRange(current) {
+    const d = rangeDrag;
+    const lo = Math.min(d.anchor, current);
+    const hi = Math.max(d.anchor, current);
+    const from = d.lo === -1 ? lo : Math.min(lo, d.lo);
+    const to = d.lo === -1 ? hi : Math.max(hi, d.hi);
+    const items = entryList.children;
+    for (let i = from; i <= to; i++) {
+        const li = items[i];
+        if (!li || !li.dataset.name) continue; // 폴더는 선택 대상이 아니다
+        const name = li.dataset.name;
+        const want = i >= lo && i <= hi ? d.state : d.baseline.has(name);
+        if (want) selectedNames.add(name);
+        else selectedNames.delete(name);
+        applySelectedState(li, name);
+    }
+    d.lo = lo;
+    d.hi = hi;
+    d.current = current;
+    updateSelectUi();
+}
+
+// 손가락 아래 항목의 인덱스. 툴바/액션 바 위로 벗어나면 목록 영역 안쪽으로 보정해서 찾는다.
+function rangeIndexAtPoint() {
+    const d = rangeDrag;
+    const top = selectBar.getBoundingClientRect().bottom;
+    const bottom = actionBar.getBoundingClientRect().top;
+    const rect = entryList.getBoundingClientRect();
+    const x = clamp(d.x, rect.left + 1, rect.right - 1);
+    const y = clamp(d.y, top + 1, bottom - 1);
+    const el = document.elementFromPoint(x, y);
+    const li = el && el.closest ? el.closest("#entry-list > li") : null;
+    return li ? liIndex(li) : -1;
+}
+
+function updateRangeAtPoint() {
+    const idx = rangeIndexAtPoint();
+    if (idx !== -1 && idx !== rangeDrag.current) applyRange(idx);
+}
+
+function rangeTick() {
+    const d = rangeDrag;
+    if (!d) return;
+    const top = selectBar.getBoundingClientRect().bottom;
+    const bottom = actionBar.getBoundingClientRect().top;
+    let speed = 0;
+    if (d.y < top + RANGE_EDGE) {
+        speed = -RANGE_MAX_SPEED * Math.min(1, (top + RANGE_EDGE - d.y) / RANGE_EDGE);
+    } else if (d.y > bottom - RANGE_EDGE) {
+        speed = RANGE_MAX_SPEED * Math.min(1, (d.y - (bottom - RANGE_EDGE)) / RANGE_EDGE);
+    }
+    if (speed) {
+        const step = Math.sign(speed) * Math.max(1, Math.round(Math.abs(speed)));
+        window.scrollBy(0, step);
+        updateRangeAtPoint(); // 스크롤로 손가락 아래 항목이 바뀐다
+    }
+    d.raf = requestAnimationFrame(rangeTick);
+}
+
+function startRangeDrag(li, point) {
+    const name = li.dataset.name;
+    rangeDrag = {
+        anchor: liIndex(li),
+        state: !selectedNames.has(name),
+        baseline: new Set(selectedNames),
+        lo: -1, hi: -1, current: -1,
+        x: point.x, y: point.y, raf: 0, li,
+    };
+    li.classList.add("is-drag-anchor");
+    entryList.classList.add("is-range-dragging");
+    applyRange(rangeDrag.anchor);
+    if (navigator.vibrate) {
+        try { navigator.vibrate(20); } catch (err) { /* 무시 */ }
+    }
+    rangeDrag.raf = requestAnimationFrame(rangeTick);
+}
+
+// 선택 결과와 선택 모드는 그대로 두고 드래그 상태만 끝낸다.
+function endRangeDrag() {
+    if (!rangeDrag) return;
+    cancelAnimationFrame(rangeDrag.raf);
+    rangeDrag.li.classList.remove("is-drag-anchor");
+    entryList.classList.remove("is-range-dragging");
+    rangeDrag = null;
+}
+
+entryList.addEventListener("touchstart", (e) => {
+    lastTouchAt = Date.now();
+    lpFired = false;
+    cancelLongPress();
+    if (rangeDrag || e.touches.length !== 1) return;
+    const row = e.target.closest(".entry");
+    if (!row) return;
+    const t = e.touches[0];
+    lpStart = { x: t.clientX, y: t.clientY };
+    const li = row.closest("li");
+    const ranged = selectMode && li && li.dataset.name; // 선택 모드의 파일 행
+    lpTimer = setTimeout(() => {
+        lpTimer = null;
+        lpFired = true; // 손을 뗄 때 따라오는 click을 막는다
+        if (ranged) {
+            startRangeDrag(li, lpStart);
+            return;
+        }
+        const nameEl = row.querySelector(".name");
+        showToast(nameEl ? nameEl.dataset.full : "");
+        if (navigator.vibrate) {
+            try { navigator.vibrate(10); } catch (err) { /* 무시 */ }
+        }
+    }, ranged ? RANGE_PRESS_MS : LONG_PRESS_MS);
+}, { passive: true });
+
+// 범위 선택 중에는 preventDefault로 화면 스크롤을 막아야 하므로 passive: false.
+entryList.addEventListener("touchmove", (e) => {
+    const t = e.touches[0];
+    if (rangeDrag) {
+        e.preventDefault();
+        rangeDrag.x = t.clientX;
+        rangeDrag.y = t.clientY;
+        updateRangeAtPoint();
+        return;
+    }
+    if (!lpTimer || !lpStart) return;
+    // 꾹 누르기 전에 움직이면(스크롤/스와이프) 취소한다.
+    if (Math.abs(t.clientX - lpStart.x) > LONG_PRESS_MOVE || Math.abs(t.clientY - lpStart.y) > LONG_PRESS_MOVE) {
+        cancelLongPress();
+    }
+}, { passive: false });
+
+function endLongPress() {
+    cancelLongPress();
+    endRangeDrag();
+    // 길게 누른 뒤 손을 뗄 때 따라오는 click(열기/선택)을 한 번 막는다.
+    if (lpFired) setTimeout(() => { lpFired = false; }, 700);
+}
+entryList.addEventListener("touchend", endLongPress);
+entryList.addEventListener("touchcancel", endLongPress);
+window.addEventListener("scroll", cancelLongPress, { passive: true });
+
+// 캡처 단계에서 가로채 행의 click 핸들러가 실행되지 않게 한다.
+entryList.addEventListener("click", (e) => {
+    if (!lpFired) return;
+    lpFired = false;
+    e.preventDefault();
+    e.stopPropagation();
+}, true);
+
+// 길게 누를 때 브라우저의 링크 컨텍스트 메뉴/드래그 미리보기가 뜨지 않게 한다.
+// 일반 모드의 마우스 우클릭과 링크 드래그는 그대로 둔다.
+function blockNativeGesture(e) {
+    if (selectMode || Date.now() - lastTouchAt < 1500) e.preventDefault();
+}
+entryList.addEventListener("contextmenu", blockNativeGesture);
+entryList.addEventListener("dragstart", blockNativeGesture);
+
+// 선택 모드에서는 파일 행의 href를 떼어 브라우저가 링크 드래그 UI를 띄우지 못하게 한다.
+function setRowLink(row, enabled) {
+    if (!row.classList.contains("is-file")) return;
+    if (enabled) {
+        if (row.dataset.href) {
+            row.setAttribute("href", row.dataset.href);
+            delete row.dataset.href;
+        }
+        row.removeAttribute("role");
+    } else {
+        const href = row.getAttribute("href");
+        if (href !== null) {
+            row.dataset.href = href;
+            row.removeAttribute("href");
+        }
+        row.setAttribute("role", "checkbox");
+    }
+}
+
+function syncRowLinks() {
+    entryList.querySelectorAll(".entry.is-file").forEach((row) => setRowLink(row, !selectMode));
+}
+
+// ---------- 파일 선택 모드 ----------
+const selectBar = document.getElementById("select-bar");
+const selectCount = document.getElementById("select-count");
+const selectAllBtn = document.getElementById("select-all");
+const selectCancelBtn = document.getElementById("select-cancel");
+const actionBar = document.getElementById("action-bar");
+const actionDownload = document.getElementById("action-download");
+const listMenuBtn = document.getElementById("list-menu-btn");
+const listMenu = document.getElementById("list-menu");
+const listSelectBtn = document.getElementById("list-select");
+const mainBar = document.getElementById("main-bar");
+
+let selectMode = false;
+const selectedNames = new Set();
+
+function createCheck() {
+    const box = document.createElement("span");
+    box.className = "check";
+    box.setAttribute("aria-hidden", "true");
+    return box;
+}
+
+function applySelectedState(li, name) {
+    const on = selectedNames.has(name);
+    li.classList.toggle("is-selected", on);
+    const row = li.querySelector(".entry");
+    if (row) row.setAttribute("aria-checked", String(on));
+}
+
+function fileEntries() {
+    return currentEntries.filter((e) => !e.is_dir);
+}
+
+function updateSelectUi() {
+    const total = fileEntries().length;
+    const n = selectedNames.size;
+    selectCount.textContent = `${n}개 선택됨`;
+    selectAllBtn.textContent = total > 0 && n === total ? "전체 해제" : "전체 선택";
+    selectAllBtn.disabled = total === 0;
+    actionDownload.disabled = n === 0;
+    actionDownload.querySelector("span").textContent = n ? `다운로드 (${n})` : "다운로드";
+}
+
+function toggleSelected(name, li) {
+    if (selectedNames.has(name)) selectedNames.delete(name);
+    else selectedNames.add(name);
+    applySelectedState(li, name);
+    updateSelectUi();
+}
+
+function setSelectMode(on) {
+    if (selectMode === on) return;
+    selectMode = on;
+    selectedNames.clear();
+    document.documentElement.classList.toggle("select-mode", on);
+    endRangeDrag();
+    syncRowLinks();
+    selectBar.hidden = !on;
+    actionBar.hidden = !on;
+    mainBar.hidden = on;
+    closeListMenu();
+    entryList.querySelectorAll("li[data-name]").forEach((li) => applySelectedState(li, li.dataset.name));
+    entryList.classList.toggle("is-selecting", on);
+    updateSelectUi();
+    scheduleFit();
+}
+
+function closeListMenu() {
+    listMenu.hidden = true;
+    listMenuBtn.setAttribute("aria-expanded", "false");
+}
+
+listMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = listMenu.hidden;
+    listMenu.hidden = !open;
+    listMenuBtn.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (e) => {
+    if (!listMenu.hidden && !e.target.closest("#list-menu")) closeListMenu();
+});
+listSelectBtn.addEventListener("click", () => setSelectMode(true));
+selectCancelBtn.addEventListener("click", () => setSelectMode(false));
+selectAllBtn.addEventListener("click", () => {
+    const files = fileEntries();
+    const all = files.length > 0 && selectedNames.size === files.length;
+    selectedNames.clear();
+    if (!all) files.forEach((f) => selectedNames.add(f.name));
+    entryList.querySelectorAll("li[data-name]").forEach((li) => applySelectedState(li, li.dataset.name));
+    updateSelectUi();
+});
+
+// 다운로드 호출을 이 두 함수로 분리했다.
+// 백엔드에 멀티 ZIP API가 생기면 downloadFiles만 해당 API 호출로 교체하면 된다.
+function downloadFile(path, name) {
+    const a = document.createElement("a");
+    a.href = `/api/files?path=${encodeURIComponent(path)}`;
+    a.download = name;
+    a.hidden = true;
+    document.body.append(a);
+    a.click();
+    a.remove();
+}
+
+async function downloadFiles(items) {
+    for (let i = 0; i < items.length; i++) {
+        downloadFile(items[i].path, items[i].name);
+        // 브라우저가 연속 다운로드를 막지 않도록 간격을 둔다.
+        if (i < items.length - 1) await new Promise((r) => setTimeout(r, 600));
+    }
+}
+
+let downloading = false;
+actionDownload.addEventListener("click", async () => {
+    if (downloading || selectedNames.size === 0) return;
+    const items = fileEntries()
+        .filter((f) => selectedNames.has(f.name))
+        .map((f) => ({ name: f.name, path: itemPathOf(f.name) }));
+    downloading = true;
+    // 다운로드를 시작하면 원래 목록 화면으로 돌아간다. 전송은 items 복사본으로 계속 진행한다.
+    setSelectMode(false);
+    try {
+        await downloadFiles(items);
+    } finally {
+        downloading = false;
+    }
+});
+
 function renderEntries(entries) {
     entryList.innerHTML = "";
+    entryList.classList.toggle("is-selecting", selectMode);
     for (const entry of entries) {
         const itemPath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
         const li = document.createElement("li");
@@ -211,23 +697,681 @@ function renderEntries(entries) {
         if (entry.is_dir) {
             const btn = document.createElement("button");
             btn.className = "entry is-dir";
+            btn.title = entry.name;
             btn.type = "button";
-            btn.addEventListener("click", () => loadEntries(itemPath));
+            btn.addEventListener("click", () => {
+                if (selectMode) return; // 선택 모드에서는 폴더 이동 대신 아무 동작도 하지 않는다.
+                loadEntries(itemPath);
+            });
             btn.append(icon, buildInfo(entry));
             li.append(btn);
         } else {
-            const a = document.createElement("a");
-            a.className = "entry is-file";
-            a.href = `/api/files?path=${encodeURIComponent(itemPath)}`;
-            a.download = entry.name;
-            a.append(icon, buildInfo(entry));
-            li.append(a);
+            const open = document.createElement("a");
+            open.className = "entry is-file";
+            open.title = entry.name;
+            open.href = fileUrl(entry.name, true);
+            // 같은 탭의 뷰어로 연다. 수정키/가운데 클릭은 브라우저 기본 동작에 맡긴다.
+            open.addEventListener("click", (e) => {
+                if (selectMode) {
+                    e.preventDefault();
+                    toggleSelected(entry.name, li);
+                    return;
+                }
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                openViewer(entry.name, true);
+            });
+            open.append(createCheck(), icon, buildInfo(entry));
+            li.append(open);
+            li.dataset.name = entry.name;
+            applySelectedState(li, entry.name);
         }
         entryList.append(li);
     }
+    if (selectMode) syncRowLinks();
+    fitNames();
 }
 
+const viewer = document.getElementById("viewer");
+const viewerSlides = document.getElementById("viewer-slides");
+const viewerStage = document.getElementById("viewer-stage");
+const viewerName = document.getElementById("viewer-name");
+const viewerCount = document.getElementById("viewer-count");
+const viewerDownload = document.getElementById("viewer-download");
+const viewerPrev = document.getElementById("viewer-prev");
+const viewerNext = document.getElementById("viewer-next");
+
+// 브라우저가 직접 보여줄 수 있는 형식만 뷰어 대상이다.
+const PREVIEW_KIND_BY_EXT = {
+    png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", svg: "image",
+    mp4: "video", mov: "video", avi: "video", mkv: "video", webm: "video",
+    // doc/docx는 텍스트 아이콘이지만 브라우저가 렌더링하지 못해 미리보기 대상에서 뺀다.
+    txt: "text", md: "text",
+};
+
+function previewKind(name) {
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || dot === name.length - 1) return "";
+    return PREVIEW_KIND_BY_EXT[name.slice(dot + 1).toLowerCase()] || "";
+}
+
+const viewerClose = document.getElementById("viewer-close");
+const viewerMenu = document.getElementById("viewer-menu");
+const viewerMenuBtn = document.getElementById("viewer-menu-btn");
+const viewerModeBtn = document.getElementById("viewer-mode");
+const viewerModeLabel = document.getElementById("viewer-mode-label");
+const viewerSpreadBtn = document.getElementById("viewer-spread");
+const viewerRtlBtn = document.getElementById("viewer-rtl");
+
+function loadPref(key, fallback) {
+    try {
+        return localStorage.getItem(key) || fallback;
+    } catch (e) {
+        return fallback;
+    }
+}
+
+function savePref(key, value) {
+    try {
+        localStorage.setItem(key, value);
+    } catch (e) { /* 저장 불가 환경은 무시 */ }
+}
+
+let viewerItems = [];
+let listScrollY = 0; // 뷰어를 열 때의 목록 스크롤 위치(닫을 때 복원)
+let viewerIndex = -1;
+let viewerSlide = null;
+// "horizontal": 한 장(또는 두 장)씩 넘김, "vertical": 이미지를 세로로 이어서 스크롤
+let viewerMode = loadPref("viewer.mode", "horizontal") === "vertical" ? "vertical" : "horizontal";
+let viewerSpread = loadPref("viewer.spread", "0") === "1";
+// 2장씩 보기에서 오른쪽→왼쪽으로 읽기
+let viewerRtl = loadPref("viewer.rtl", "0") === "1";
+
+// 파일명을 좌우로 밀 때 파일 넘김 스와이프가 반응하지 않도록 터치 전파를 막는다.
+["touchstart", "touchmove", "touchend"].forEach((type) => {
+    viewerName.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+});
+
+function isViewerOpen() {
+    return !viewer.hidden;
+}
+
+function isVerticalActive() {
+    return !!viewerSlide && viewerSlide.classList.contains("is-vertical");
+}
+
+// ---------- 상단 툴바 표시 상태 (유일한 진입점) ----------
+// 탭 토글, 전체화면 진입/해제, 슬라이드 전환 모두 이 상태를 거친다.
+// 동영상은 탭 토글이 없어 숨기면 되돌릴 수 없으므로 항상 표시한다.
+let toolbarHidden = false;
+
+function applyToolbar() {
+    const hide = toolbarHidden && !isVideoActive();
+    viewer.classList.toggle("is-chrome-hidden", hide);
+    const bar = viewer.querySelector(".viewer-bar");
+    if (bar) bar.setAttribute("aria-hidden", String(hide));
+    if (hide) closeMenu();
+}
+
+function setToolbarVisible(visible) {
+    toolbarHidden = !visible;
+    applyToolbar();
+}
+
+function isVideoActive() {
+    return !!viewerSlide && viewerSlide.classList.contains("is-video");
+}
+
+function slideDuration() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
+}
+
+function itemPathOf(name) {
+    return currentPath ? `${currentPath}/${name}` : name;
+}
+
+function fileUrl(name, inline) {
+    return `/api/files?path=${encodeURIComponent(itemPathOf(name))}${inline ? "&inline=true" : ""}`;
+}
+
+// ---------- 페이지 계산 (가로 보기: 2장씩 보기 포함) ----------
+function isImageAt(i) {
+    return i >= 0 && i < viewerItems.length && previewKind(viewerItems[i].name) === "image";
+}
+
+function spreadOn() {
+    return viewerSpread && viewerMode === "horizontal";
+}
+
+// 좌우반전(RTL)은 가로 보기 + 2장씩 보기가 켜져 있을 때만 적용된다.
+function rtlActive() {
+    return viewerRtl && spreadOn();
+}
+
+// 화면의 왼쪽/오른쪽 동작을 이동 방향(+1 다음, -1 이전)으로 바꾼다.
+// 좌우반전(RTL)은 2장의 배치 순서만 바꾸므로 이동 방향에는 영향을 주지 않는다.
+function logicalFor(side) {
+    return side === "right" ? 1 : -1;
+}
+
+function neighborIndex(logical) {
+    return logical > 0 ? nextIndex(viewerIndex) : prevIndex(viewerIndex);
+}
+
+function pageSize(i) {
+    return spreadOn() && isImageAt(i) && isImageAt(i + 1) ? 2 : 1;
+}
+
+function nextIndex(i) {
+    const n = i + pageSize(i);
+    return n < viewerItems.length ? n : -1;
+}
+
+function prevIndex(i) {
+    if (i <= 0) return -1;
+    if (spreadOn() && isImageAt(i - 1) && isImageAt(i - 2)) return i - 2;
+    return i - 1;
+}
+
+// ---------- 슬라이드 생성 ----------
+// 미리보기를 제공하지 않는 파일: 안내 문구와 가운데 다운로드 버튼
+function renderFallback(slide, entry, message = "이 파일은 미리보기가 제공되지 않습니다.") {
+    slide.textContent = "";
+    slide.className = "slide is-fallback";
+    const msg = document.createElement("p");
+    msg.className = "slide-msg";
+    msg.textContent = message;
+    const dl = document.createElement("a");
+    dl.className = "slide-download";
+    dl.href = fileUrl(entry.name, false);
+    dl.download = entry.name;
+    dl.innerHTML = DOWNLOAD_SVG + "<span>다운로드</span>";
+    slide.append(msg, dl);
+}
+
+function makeImage(entry, onError) {
+    const img = document.createElement("img");
+    img.alt = entry.name;
+    img.draggable = false;
+    img.addEventListener("error", onError);
+    img.src = fileUrl(entry.name, true);
+    return img;
+}
+
+function createVerticalSlide() {
+    const slide = document.createElement("div");
+    slide.className = "slide is-vertical";
+    slide.tabIndex = -1;
+    viewerItems.forEach((entry, i) => {
+        if (previewKind(entry.name) !== "image") return;
+        const page = document.createElement("div");
+        page.className = "vpage";
+        page.dataset.index = String(i);
+        const img = document.createElement("img");
+        img.alt = entry.name;
+        img.draggable = false;
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.addEventListener("load", () => {
+            // 현재 위치보다 위쪽 페이지의 높이가 바뀌면 화면이 밀리지 않도록 보정한다.
+            const before = page.offsetHeight;
+            page.classList.add("loaded");
+            const delta = page.offsetHeight - before;
+            if (delta && page.offsetTop < slide.scrollTop) slide.scrollTop += delta;
+        });
+        img.addEventListener("error", () => {
+            page.classList.add("loaded", "is-error");
+            page.textContent = `${entry.name} 파일을 불러오지 못했습니다.`;
+        });
+        img.src = fileUrl(entry.name, true);
+        page.append(img);
+        slide.append(page);
+    });
+    // 화면 중앙선(높이 0의 띠)과 만나는 이미지를 현재 이미지로 본다.
+    if ("IntersectionObserver" in window) {
+        const io = new IntersectionObserver((entries) => {
+            if (slide !== viewerSlide) return;
+            for (const en of entries) {
+                if (!en.isIntersecting) continue;
+                const idx = Number(en.target.dataset.index);
+                if (idx === viewerIndex) continue;
+                viewerIndex = idx;
+                updateViewerInfo();
+                syncLocation();
+            }
+        }, { root: slide, rootMargin: "-50% 0px -50% 0px", threshold: 0 });
+        slide.querySelectorAll(".vpage").forEach((p) => io.observe(p));
+        slide._io = io;
+    }
+    return slide;
+}
+
+// ---------- 텍스트 미리보기 (fetch) ----------
+const TEXT_PREVIEW_MAX = 2 * 1024 * 1024; // 2MB 초과 시 요청하지 않는다.
+const TEXT_TOO_LARGE = "파일 크기가 너무 커서 미리보기를 제공하지 않습니다.";
+
+function loadTextSlide(slide, entry) {
+    slide.classList.add("is-text");
+    // 크기를 먼저 확인해 큰 파일은 요청 자체를 하지 않는다.
+    if (!(entry.size <= TEXT_PREVIEW_MAX)) {
+        renderFallback(slide, entry, TEXT_TOO_LARGE);
+        return;
+    }
+    const status = document.createElement("p");
+    status.className = "slide-msg";
+    status.textContent = "불러오는 중...";
+    slide.append(status);
+
+    const ctrl = new AbortController();
+    slide._abort = ctrl; // disposeSlide()가 슬라이드 전환/닫기 때 중단한다.
+    (async () => {
+        try {
+            const res = await fetch(fileUrl(entry.name, true), { signal: ctrl.signal });
+            if (!res.ok) throw new Error(String(res.status));
+            // 목록 이후 파일이 커졌을 수 있으므로 응답 헤더로 한 번 더 확인한다.
+            const len = Number(res.headers.get("Content-Length"));
+            if (len > TEXT_PREVIEW_MAX) {
+                ctrl.abort();
+                if (slide === viewerSlide) renderFallback(slide, entry, TEXT_TOO_LARGE);
+                return;
+            }
+            const text = await res.text();
+            // 늦게 도착한 응답이 현재 화면을 덮어쓰지 않게 한다.
+            if (ctrl.signal.aborted || slide !== viewerSlide) return;
+            const pre = document.createElement("pre");
+            pre.className = "text-view";
+            pre.textContent = text;
+            slide.textContent = "";
+            slide.append(pre);
+        } catch (e) {
+            if (e.name === "AbortError" || ctrl.signal.aborted) return; // 중단된 요청은 조용히 무시
+            if (slide !== viewerSlide) return;
+            renderFallback(slide, entry);
+        } finally {
+            if (slide._abort === ctrl) slide._abort = null;
+        }
+    })();
+}
+
+function createSlide(entry, index) {
+    const slide = document.createElement("div");
+    slide.className = "slide";
+    const kind = previewKind(entry.name);
+    if (!kind) {
+        renderFallback(slide, entry);
+        return slide;
+    }
+    const fail = () => renderFallback(slide, entry);
+    if (kind === "image") {
+        if (viewerMode === "vertical") return createVerticalSlide();
+        slide.append(makeImage(entry, fail));
+        if (pageSize(index) === 2) {
+            slide.classList.add("is-spread");
+            if (rtlActive()) slide.classList.add("is-rtl");
+            slide.append(makeImage(viewerItems[index + 1], fail));
+        }
+        return slide;
+    }
+    if (kind === "text") {
+        loadTextSlide(slide, entry);
+        return slide;
+    }
+    let el;
+    if (kind === "video") {
+        slide.classList.add("is-video");
+        el = document.createElement("video");
+        el.controls = true;
+        el.playsInline = true;
+        el.preload = "metadata";
+        el.addEventListener("error", fail);
+    }
+    el.src = fileUrl(entry.name, true);
+    slide.append(el);
+    return slide;
+}
+
+function disposeSlide(slide) {
+    if (slide && slide._abort) {
+        slide._abort.abort();
+        slide._abort = null;
+    }
+    if (slide && slide._io) {
+        slide._io.disconnect();
+        slide._io = null;
+    }
+}
+
+function syncLocation() {
+    const name = viewerItems[viewerIndex].name;
+    // 슬라이드 이동은 히스토리를 쌓지 않는다. 뒤로가기 한 번이면 뷰어가 닫힌다.
+    history.replaceState({ ...history.state, path: currentPath, file: name }, "", urlForPath(currentPath, name));
+}
+
+function updateViewerInfo() {
+    const i = viewerIndex;
+    const vertical = isVerticalActive();
+    const size = vertical ? 1 : pageSize(i);
+    const names = viewerItems.slice(i, i + size).map((e) => e.name);
+    const nameText = names.join(" · ");
+    if (viewerName.textContent !== nameText) {
+        viewerName.textContent = nameText;
+        viewerName.scrollLeft = 0;
+    }
+    if (vertical) {
+        // 세로 보기는 이미지만 이어 붙이므로 이미지 기준으로 번호와 전체 개수를 센다.
+        const images = viewerItems.filter((e) => previewKind(e.name) === "image");
+        const pos = images.indexOf(viewerItems[i]) + 1;
+        viewerCount.textContent = `${pos} / ${images.length}`;
+    } else {
+        viewerCount.textContent = size === 2
+            ? `${i + 1}-${i + 2} / ${viewerItems.length}`
+            : `${i + 1} / ${viewerItems.length}`;
+    }
+    const cur = viewerItems[i];
+    viewerDownload.href = fileUrl(cur.name, false);
+    viewerDownload.download = cur.name;
+    // 왼쪽 버튼/오른쪽 버튼이 가리키는 논리 방향은 RTL이면 서로 바뀐다.
+    const leftLogical = logicalFor("left");
+    const rightLogical = logicalFor("right");
+    viewerPrev.disabled = neighborIndex(leftLogical) === -1;
+    viewerNext.disabled = neighborIndex(rightLogical) === -1;
+    viewerPrev.setAttribute("aria-label", leftLogical > 0 ? "다음 파일" : "이전 파일");
+    viewerNext.setAttribute("aria-label", rightLogical > 0 ? "다음 파일" : "이전 파일");
+
+    const isImage = previewKind(cur.name) === "image";
+    viewerModeBtn.disabled = !isImage;
+    viewerModeLabel.textContent = viewerMode === "vertical" ? "가로로 보기" : "세로로 보기";
+    viewerSpreadBtn.hidden = viewerMode === "vertical";
+    viewerSpreadBtn.disabled = !isImage;
+    viewerSpreadBtn.setAttribute("aria-checked", String(viewerSpread));
+    viewerRtlBtn.hidden = !spreadOn();
+    viewerRtlBtn.disabled = !isImage;
+    viewerRtlBtn.setAttribute("aria-checked", String(viewerRtl));
+}
+
+// dir: 0이면 즉시 표시, 1이면 다음(오른쪽에서 들어옴), -1이면 이전
+function showSlide(index, dir) {
+    const entry = viewerItems[index];
+    const old = viewerSlide;
+    for (const s of viewerSlides.querySelectorAll(".slide")) {
+        if (s !== old) {
+            disposeSlide(s);
+            s.remove();
+        }
+    }
+    disposeSlide(old);
+    const slide = createSlide(entry, index);
+    viewerSlides.append(slide);
+    viewerSlide = slide;
+    viewerIndex = index;
+    viewer.classList.toggle("is-vertical", slide.classList.contains("is-vertical"));
+    // 가로 보기: 문서 자체를 스크롤시켜 모바일 브라우저 주소창이 숨겨지게 한다(CSS는 터치 기기에서만 적용).
+    document.documentElement.classList.toggle("viewer-doc", !slide.classList.contains("is-vertical"));
+
+    // 동영상: 탭 영역 오버레이를 쓰지 않으므로 상단바는 항상 보여 둔다.
+    const isVideo = slide.classList.contains("is-video");
+    viewer.classList.toggle("is-video", isVideo);
+    applyToolbar();
+
+    const vdir = dir;
+    const duration = slideDuration();
+    if (old) {
+        old.querySelectorAll("video, audio").forEach((m) => m.pause());
+        if (vdir && duration) {
+            const from = old.style.transform || "translateX(0px)";
+            slide.animate(
+                [{ transform: `translateX(${vdir * 100}%)` }, { transform: "translateX(0)" }],
+                { duration, easing: "ease-out" }
+            );
+            old.animate(
+                [{ transform: from }, { transform: `translateX(${-vdir * 100}%)` }],
+                { duration, easing: "ease-out", fill: "forwards" }
+            ).onfinish = () => old.remove();
+        } else {
+            old.remove();
+        }
+    }
+
+    if (isVerticalActive()) {
+        const target = slide.querySelector(`.vpage[data-index="${index}"]`);
+        const pad = parseFloat(getComputedStyle(slide).paddingTop) || 0;
+        if (target) slide.scrollTop = target.offsetTop - pad;
+    }
+    updateViewerInfo();
+}
+
+// push: true면 히스토리에 뷰어 항목을 추가한다(뒤로가기로 닫힘).
+function openViewer(name, push) {
+    const items = currentEntries.filter((e) => !e.is_dir);
+    const index = items.findIndex((e) => e.name === name);
+    if (index === -1) return false;
+    viewerItems = items;
+    const wasOpen = isViewerOpen();
+    if (!wasOpen) {
+        listScrollY = window.scrollY;
+        // 전체화면 중에 뷰어를 열면 툴바는 숨긴 채 시작한다.
+        toolbarHidden = isFullscreen();
+    }
+    viewer.hidden = false;
+    document.documentElement.classList.add("viewer-open");
+    showSlide(index, 0);
+    if (push && !wasOpen) {
+        history.pushState({ path: currentPath, file: name, pushed: true }, "", urlForPath(currentPath, name));
+    }
+    viewerClose.focus({ preventScroll: true });
+    return true;
+}
+
+function hideViewer() {
+    closeMenu();
+    viewer.hidden = true;
+    disposeSlide(viewerSlide);
+    toolbarHidden = false;
+    viewer.classList.remove("is-chrome-hidden", "is-vertical", "is-video");
+    document.documentElement.classList.remove("viewer-open", "viewer-doc");
+    window.scrollTo(0, listScrollY);
+    viewerSlides.textContent = "";
+    viewerSlide = null;
+    viewerItems = [];
+    viewerIndex = -1;
+}
+
+function closeViewer() {
+    if (isViewerOpen()) hideViewer();
+}
+
+// 사용자가 닫기 버튼/ESC로 닫을 때: 우리가 쌓은 히스토리면 뒤로가기, 아니면 URL만 정리
+function requestCloseViewer() {
+    if (history.state && history.state.pushed) {
+        history.back();
+    } else {
+        hideViewer();
+        history.replaceState({ path: currentPath }, "", urlForPath(currentPath));
+    }
+}
+
+function goViewer(delta) {
+    if (isVerticalActive()) return false;
+    const next = delta > 0 ? nextIndex(viewerIndex) : prevIndex(viewerIndex);
+    if (next === -1) return false;
+    showSlide(next, delta);
+    syncLocation();
+    return true;
+}
+
+// ---------- 옵션 메뉴 ----------
+function closeMenu() {
+    viewerMenu.hidden = true;
+    viewerMenuBtn.setAttribute("aria-expanded", "false");
+}
+
+function toggleMenu() {
+    const open = viewerMenu.hidden;
+    viewerMenu.hidden = !open;
+    viewerMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
+viewerMenuBtn.addEventListener("click", toggleMenu);
+viewerDownload.addEventListener("click", closeMenu);
+viewerModeBtn.addEventListener("click", () => {
+    viewerMode = viewerMode === "vertical" ? "horizontal" : "vertical";
+    savePref("viewer.mode", viewerMode);
+    closeMenu();
+    showSlide(viewerIndex, 0);
+});
+viewerRtlBtn.addEventListener("click", () => {
+    viewerRtl = !viewerRtl;
+    savePref("viewer.rtl", viewerRtl ? "1" : "0");
+    closeMenu();
+    showSlide(viewerIndex, 0);
+});
+viewerSpreadBtn.addEventListener("click", () => {
+    viewerSpread = !viewerSpread;
+    savePref("viewer.spread", viewerSpread ? "1" : "0");
+    closeMenu();
+    showSlide(viewerIndex, 0);
+});
+// 메뉴 바깥을 누르면 닫는다.
+viewer.addEventListener("click", (e) => {
+    if (!viewerMenu.hidden && !e.target.closest("#viewer-menu, #viewer-menu-btn")) closeMenu();
+});
+
+// ---------- 전체화면 ----------
+const viewerFullscreenBtn = document.getElementById("viewer-fullscreen");
+const fsRoot = document.documentElement;
+
+function fullscreenSupported() {
+    return !!((document.fullscreenEnabled && fsRoot.requestFullscreen) ||
+        (document.webkitFullscreenEnabled && fsRoot.webkitRequestFullscreen));
+}
+
+function isFullscreen() {
+    return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function toggleFullscreen() {
+    try {
+        let p;
+        if (isFullscreen()) {
+            p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        } else {
+            // 진입 대상(documentElement)과 isFullscreen()의 판정 기준(document.fullscreenElement)이 같은 요소다.
+            p = (fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen).call(fsRoot);
+        }
+        // fullscreenchange가 오지 않는 환경을 대비해 Promise 완료 시점에도 상태를 반영한다.
+        if (p && p.then) p.then(syncFullscreen, () => {});
+    } catch (e) { /* 미지원/거부: 조용히 무시 */ }
+}
+
+function syncFullscreen() {
+    const on = isFullscreen();
+    viewerFullscreenBtn.setAttribute("aria-checked", String(on));
+    closeMenu();
+    // 진입하면 숨김, 해제하면 표시. 같은 함수를 탭 토글도 쓴다.
+    setToolbarVisible(!on);
+}
+
+if (fullscreenSupported()) {
+    viewerFullscreenBtn.hidden = false;
+    viewerFullscreenBtn.addEventListener("click", () => {
+        closeMenu();
+        toggleFullscreen();
+    });
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    document.addEventListener("webkitfullscreenchange", syncFullscreen);
+    // 전체화면 전환 중 크기가 바뀌어도 툴바 상태는 저장된 값으로만 다시 적용한다.
+    window.addEventListener("resize", () => { if (isViewerOpen()) applyToolbar(); });
+}
+
+function toggleChrome() {
+    setToolbarVisible(toolbarHidden);
+}
+
+viewerClose.addEventListener("click", requestCloseViewer);
+viewerPrev.addEventListener("click", () => goViewer(logicalFor("left")));
+viewerNext.addEventListener("click", () => goViewer(logicalFor("right")));
+
+document.addEventListener("keydown", (e) => {
+    if (!isViewerOpen()) return;
+    if (e.key === "Escape") {
+        if (!viewerMenu.hidden) closeMenu();
+        else requestCloseViewer();
+    } else if (e.key === "ArrowLeft") goViewer(logicalFor("left"));
+    else if (e.key === "ArrowRight") goViewer(logicalFor("right"));
+});
+
+// ---------- 스와이프 ----------
+let drag = null;
+
+viewerStage.addEventListener("touchstart", (e) => {
+    drag = null;
+    if (e.touches.length !== 1 || !viewerSlide || isVerticalActive()) return;
+    const t = e.touches[0];
+    // 오디오/비디오 컨트롤(재생바 등)을 만질 때는 슬라이드하지 않는다.
+    if (e.target.closest("audio")) return;
+    const video = e.target.closest("video");
+    if (video && t.clientY > video.getBoundingClientRect().bottom - 96) return;
+    drag = { x: t.clientX, y: t.clientY, dx: 0, active: false };
+}, { passive: true });
+
+viewerStage.addEventListener("touchmove", (e) => {
+    if (!drag) return;
+    if (e.touches.length !== 1) { endDrag(false); return; }
+    const t = e.touches[0];
+    const dx = t.clientX - drag.x;
+    const dy = t.clientY - drag.y;
+    if (!drag.active) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dx) <= Math.abs(dy) * 1.2) { drag = null; return; }
+        drag.active = true;
+    }
+    // 오른쪽으로 끌면 왼쪽 페이지, 왼쪽으로 끌면 오른쪽 페이지로 간다.
+    const atEdge = neighborIndex(logicalFor(dx > 0 ? "left" : "right")) === -1;
+    drag.dx = atEdge ? dx * 0.3 : dx;
+    viewerSlide.style.transform = `translateX(${drag.dx}px)`;
+}, { passive: true });
+
+function endDrag(allowCommit) {
+    if (!drag) return;
+    const { dx, active } = drag;
+    drag = null;
+    if (!active) return;
+    const threshold = Math.min(80, viewerStage.clientWidth * 0.2);
+    if (allowCommit && Math.abs(dx) > threshold && goViewer(logicalFor(dx < 0 ? "right" : "left"))) return;
+    const slide = viewerSlide;
+    const d = slideDuration();
+    if (d) slide.animate([{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }], { duration: 150, easing: "ease-out" });
+    slide.style.transform = "";
+}
+
+viewerStage.addEventListener("touchend", () => endDrag(true));
+viewerStage.addEventListener("touchcancel", () => endDrag(false));
+
+// ---------- 탭: 좌 30% 이전 / 우 30% 다음 / 가운데 40% 상단바 표시·숨김 ----------
+// 스와이프 후에는 click이 발생하지 않으므로 탭만 여기로 들어온다.
+viewerStage.addEventListener("click", (e) => {
+    if (e.target.closest("button, a, audio")) return;
+    // 동영상은 기본 컨트롤러를 직접 쓰므로 좌/중/우 탭 영역을 완전히 끈다.
+    if (isVideoActive() || e.target.closest("video")) {
+        if (!viewerMenu.hidden) closeMenu();
+        return;
+    }
+    if (!viewerMenu.hidden) {
+        closeMenu();
+        return;
+    }
+    const rect = viewerStage.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / rect.width;
+    // 세로 보기에서는 좌우 이동이 없으므로 어디를 눌러도 상단바를 토글한다.
+    if (!isVerticalActive() && ratio < 0.3) goViewer(logicalFor("left"));
+    else if (!isVerticalActive() && ratio > 0.7) goViewer(logicalFor("right"));
+    else toggleChrome();
+});
+
 const initialPath = pathFromUrl();
-history.replaceState({ path: initialPath }, "", location.href);
+const initialFile = fileFromUrl();
+history.replaceState({ path: initialPath, file: initialFile }, "", location.href);
 currentPath = null;
-loadEntries(initialPath, false);
+loadEntries(initialPath, false).then(() => {
+    if (initialFile && currentPath === initialPath) openViewer(initialFile, false);
+});
