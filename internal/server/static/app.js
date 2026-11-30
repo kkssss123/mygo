@@ -83,11 +83,56 @@ function urlForPath(path, file = "") {
 }
 
 // push: true면 히스토리에 새 항목 추가, false면 추가하지 않음(popstate/초기 로드)
+// ---------- 정렬 (백엔드가 정렬한 순서를 그대로 렌더링한다) ----------
+const SORT_KEYS = ["name", "mod_time"];
+const ORDER_KEYS = ["asc", "desc"];
+const sortBar = document.getElementById("sort-bar");
+const sortOrderBtn = document.getElementById("sort-order");
+
+function storedChoice(key, allowed, fallback) {
+    let v = "";
+    try { v = localStorage.getItem(key) || ""; } catch (e) { /* 무시 */ }
+    return allowed.includes(v) ? v : fallback;
+}
+
+let sortBy = storedChoice("mygo-sort", SORT_KEYS, "name");
+let sortOrder = storedChoice("mygo-order", ORDER_KEYS, "asc");
+
+function renderSortControls() {
+    sortBar.querySelectorAll(".sort-opt").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.sort === sortBy));
+    });
+    const asc = sortOrder === "asc";
+    document.getElementById("sort-order-arrow").textContent = asc ? "↑" : "↓";
+    document.getElementById("sort-order-text").textContent = asc ? "오름차순" : "내림차순";
+    sortOrderBtn.setAttribute("aria-label", asc ? "오름차순 (누르면 내림차순)" : "내림차순 (누르면 오름차순)");
+}
+
+function applySort(nextSort, nextOrder) {
+    if (nextSort === sortBy && nextOrder === sortOrder) return;
+    sortBy = nextSort;
+    sortOrder = nextOrder;
+    try {
+        localStorage.setItem("mygo-sort", sortBy);
+        localStorage.setItem("mygo-order", sortOrder);
+    } catch (e) { /* 저장 불가 환경은 무시 */ }
+    renderSortControls();
+    loadEntries(currentPath, false); // 같은 폴더를 새 정렬로 다시 요청한다.
+}
+
+sortBar.querySelectorAll(".sort-opt").forEach((b) => {
+    b.addEventListener("click", () => applySort(b.dataset.sort, sortOrder));
+});
+sortOrderBtn.addEventListener("click", () => applySort(sortBy, sortOrder === "asc" ? "desc" : "asc"));
+renderSortControls();
+
 async function loadEntries(path, push = true) {
     const seq = ++loadSeq;
     let entries;
     try {
-        const res = await fetch(`/api/entries?path=${encodeURIComponent(path)}`);
+        const res = await fetch(
+            `/api/entries?path=${encodeURIComponent(path)}&sort=${sortBy}&order=${sortOrder}`
+        );
         if (!res.ok) throw new Error(res.status);
         entries = await res.json();
     } catch (e) {

@@ -36,6 +36,16 @@
     <button id="select-all" class="select-all" type="button">전체 선택</button>
   </header>
   <main>
+    <div id="sort-bar" class="sort-bar" role="group" aria-label="정렬">
+      <div class="sort-seg" role="group" aria-label="정렬 기준">
+        <button id="sort-name" class="sort-opt" type="button" data-sort="name" aria-pressed="true">이름</button>
+        <button id="sort-mtime" class="sort-opt" type="button" data-sort="mod_time" aria-pressed="false">날짜</button>
+      </div>
+      <button id="sort-order" class="sort-order" type="button" aria-label="오름차순">
+        <span id="sort-order-arrow" aria-hidden="true">↑</span>
+        <span id="sort-order-text">오름차순</span>
+      </button>
+    </div>
     <p id="status-msg" class="status" role="status" hidden></p>
     <ul id="entry-list" class="list">
     </ul>
