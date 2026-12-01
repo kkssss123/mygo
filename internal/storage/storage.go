@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 type Entry struct {
@@ -15,6 +19,19 @@ type Entry struct {
 	Name    string `json:"name"`
 	Size    int64  `json:"size"`
 	ModTime string `json:"mod_time"`
+}
+
+var caser = cases.Fold()
+
+type sortEntry struct {
+	entry    Entry
+	foldName string
+	modTime  time.Time
+}
+
+type SortOptions struct {
+	Field string // "" or "name" | "mod_time"
+	Order string // "" or "asc" | "desc"
 }
 
 type Storage struct {
@@ -25,7 +42,7 @@ func New(fsys fs.FS) *Storage {
 	return &Storage{fsys: fsys}
 }
 
-func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
+func (s *Storage) GetAllEntries(target string, opts SortOptions) ([]Entry, error) {
 	target = NormalizePath(target)
 	if info, err := fs.Stat(s.fsys, target); err != nil {
 		return nil, err // Target does not exist, attempting to move out of the root, etc.
@@ -35,11 +52,6 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 	dirEntries, err := fs.ReadDir(s.fsys, target)
 	if err != nil {
 		return nil, err
-	}
-
-	type sortEntry struct {
-		entry    Entry
-		normName string
 	}
 
 	wrapped := make([]sortEntry, 0, len(dirEntries))
@@ -61,25 +73,102 @@ func (s *Storage) GetAllEntries(target string) ([]Entry, error) {
 				Size:    size,
 				ModTime: info.ModTime().UTC().Format(time.RFC3339),
 			},
-			normName: strings.ToLower(name),
+			foldName: caser.String(norm.NFC.String(name)),
+			modTime:  info.ModTime(),
 		})
 	}
 
-	slices.SortFunc(wrapped, func(a, b sortEntry) int {
-		if a.entry.IsDir != b.entry.IsDir {
-			if a.entry.IsDir {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.normName, b.normName)
-	})
+	sortEntries(wrapped, opts)
 
 	entries := make([]Entry, len(wrapped))
 	for i, w := range wrapped {
 		entries[i] = w.entry
 	}
 	return entries, nil
+}
+
+func sortEntries(entries []sortEntry, opts SortOptions) {
+	isDesc := opts.Order == "desc"
+	slices.SortFunc(entries, func(a, b sortEntry) int {
+		if a.entry.IsDir != b.entry.IsDir {
+			res := 1
+			if a.entry.IsDir {
+				res = -1
+			}
+			if isDesc {
+				return -res
+			}
+			return res
+		}
+
+		var res int
+		switch opts.Field {
+		case "mod_time":
+			if res = a.modTime.Compare(b.modTime); res == 0 {
+				res = compareNatural(a, b)
+			}
+		default:
+			res = compareNatural(a, b)
+		}
+
+		if isDesc {
+			return -res
+		}
+		return res
+	})
+}
+
+func compareNatural(a, b sortEntry) int {
+	fa, fb := a.foldName, b.foldName
+	ia, ib := 0, 0
+
+	for ia < len(fa) && ib < len(fb) {
+		ca, cb := fa[ia], fb[ib]
+
+		if isDigit(ca) && isDigit(cb) {
+			ja, jb := ia+1, ib+1
+			for ja < len(fa) && isDigit(fa[ja]) {
+				ja++
+			}
+			for jb < len(fb) && isDigit(fb[jb]) {
+				jb++
+			}
+
+			if res := compareNumeric(fa[ia:ja], fb[ib:jb]); res != 0 {
+				return res
+			}
+			ia, ib = ja, jb
+			continue
+		}
+
+		if ca != cb {
+			return cmp.Compare(ca, cb)
+		}
+		ia++
+		ib++
+	}
+
+	if res := cmp.Compare(len(fa), len(fb)); res != 0 {
+		return res
+	}
+	return cmp.Compare(a.entry.Name, b.entry.Name)
+}
+
+func isDigit(b byte) bool {
+	return '0' <= b && b <= '9'
+}
+
+func compareNumeric(a, b string) int {
+	ta := strings.TrimLeft(a, "0")
+	tb := strings.TrimLeft(b, "0")
+
+	if res := cmp.Compare(len(ta), len(tb)); res != 0 {
+		return res
+	}
+	if res := cmp.Compare(ta, tb); res != 0 {
+		return res
+	}
+	return cmp.Compare(len(a), len(b))
 }
 
 func (s *Storage) OpenFile(target string) (io.ReadSeekCloser, fs.FileInfo, error) {

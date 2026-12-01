@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"mygo/internal/storage"
@@ -65,7 +67,7 @@ func TestGetAllEntries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := st.GetAllEntries(tt.path)
+			got, err := st.GetAllEntries(tt.path, storage.SortOptions{})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("GetAllEntries(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
 			}
@@ -193,7 +195,7 @@ func TestPathTraversals(t *testing.T) {
 	})
 
 	t.Run("block external dir symlink via GetAllEntries", func(t *testing.T) {
-		entries, err := st.GetAllEntries("escape_dir")
+		entries, err := st.GetAllEntries("escape_dir", storage.SortOptions{})
 		if runtime.GOOS != "windows" && err == nil {
 			t.Errorf("GetAllEntries(\"escape_dir\") succeeded, want error blocking symlink escape")
 		}
@@ -217,7 +219,120 @@ func TestPermissionDenied(t *testing.T) {
 	if _, _, err := st.OpenFile("file.txt"); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("Openfile() error = %v, want fs.ErrPermission", err)
 	}
-	if _, err := st.GetAllEntries("dir"); !errors.Is(err, fs.ErrPermission) {
+	if _, err := st.GetAllEntries("dir", storage.SortOptions{}); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("GetAllEntries() error = %v, want fs.ErrPermission", err)
+	}
+}
+
+func TestGetAllEntries_Sort(t *testing.T) {
+	t1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	mapFS := fstest.MapFS{
+		"dirB/keep":        {Mode: fs.ModeDir, ModTime: t1},
+		"dirA/keep":        {Mode: fs.ModeDir, ModTime: t3},
+		"1.jpg":            {Data: []byte("1"), ModTime: t2},
+		"01.jpg":           {Data: []byte("01"), ModTime: t2},
+		"2.jpg":            {Data: []byte("2"), ModTime: t1},
+		"10.jpg":           {Data: []byte("10"), ModTime: t3},
+		"B.txt":            {Data: []byte("B"), ModTime: t2},
+		"a.txt":            {Data: []byte("a"), ModTime: t2},
+		"가.txt":            {Data: []byte("nfc"), ModTime: t1},
+		"\u1102\u1161.txt": {Data: []byte("nfd-na"), ModTime: t1}, // NFD "나.txt"
+	}
+
+	mapFS["dirA"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t3}
+	mapFS["dirB"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t1}
+
+	st := storage.New(mapFS)
+
+	tests := []struct {
+		name string
+		opts storage.SortOptions
+		want []string
+	}{
+		{
+			name: "default (name asc): dirs first, natural order, case-insensitive, NFC/NFD",
+			opts: storage.SortOptions{},
+			want: []string{
+				"dirA",
+				"dirB",
+				"1.jpg",
+				"01.jpg",
+				"2.jpg",
+				"10.jpg",
+				"a.txt",
+				"B.txt",
+				"가.txt",
+				"\u1102\u1161.txt",
+			},
+		},
+		{
+			name: "name desc: files first, reverse natural order",
+			opts: storage.SortOptions{Field: "name", Order: "desc"},
+			want: []string{
+				"\u1102\u1161.txt",
+				"가.txt",
+				"B.txt",
+				"a.txt",
+				"10.jpg",
+				"2.jpg",
+				"01.jpg",
+				"1.jpg",
+				"dirB",
+				"dirA",
+			},
+		},
+		{
+			name: "mod_time asc: dirs first, oldest first, name tie-breaker",
+			opts: storage.SortOptions{Field: "mod_time", Order: "asc"},
+			want: []string{
+				"dirB",             // t1
+				"dirA",             // t3
+				"2.jpg",            // t1
+				"가.txt",            // t1
+				"\u1102\u1161.txt", // t1
+				"1.jpg",            // t2
+				"01.jpg",           // t2
+				"a.txt",            // t2
+				"B.txt",            // t2
+				"10.jpg",           // t3
+			},
+		},
+		{
+			name: "mod_time desc: files first, newest first, reverse name tie-breaker",
+			opts: storage.SortOptions{Field: "mod_time", Order: "desc"},
+			want: []string{
+				"10.jpg",           // t3
+				"B.txt",            // t2
+				"a.txt",            // t2
+				"01.jpg",           // t2
+				"1.jpg",            // t2
+				"\u1102\u1161.txt", // t1
+				"가.txt",            // t1
+				"2.jpg",            // t1
+				"dirA",             // t3
+				"dirB",             // t1
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotEntries, err := st.GetAllEntries(".", tt.opts)
+			if err != nil {
+				t.Fatalf("GetAllEntries() unexpected error: %v", err)
+			}
+
+			gotNames := make([]string, len(gotEntries))
+			for i, e := range gotEntries {
+				gotNames[i] = e.Name
+			}
+
+			if !slices.Equal(gotNames, tt.want) {
+				t.Errorf("GetAllEntries(%+v)\n[got]  %v\n[want] %v", tt.opts, gotNames, tt.want)
+			}
+		})
 	}
 }

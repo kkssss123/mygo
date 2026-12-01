@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,10 +27,13 @@ func TestReadEntries(t *testing.T) {
 	wantDocs := testutil.WantEntries(fixtures, "Docs")
 
 	tests := []struct {
-		name        string
-		pathQuery   string
-		wantCode    int
-		wantEntries []storage.Entry
+		name           string
+		pathQuery      string
+		sortQuery      string
+		orderQuery     string
+		wantCode       int
+		wantEntries    []storage.Entry
+		wantExactOrder bool
 	}{
 		{
 			name:        "no path parameter (defaults to root)",
@@ -64,13 +68,58 @@ func TestReadEntries(t *testing.T) {
 			pathQuery: "not-found",
 			wantCode:  http.StatusNotFound,
 		},
+		{
+			name:           "sort by mod_time desc",
+			pathQuery:      "/",
+			sortQuery:      "mod_time",
+			orderQuery:     "desc",
+			wantCode:       http.StatusOK,
+			wantExactOrder: true,
+			wantEntries: testutil.WantSortedEntries(
+				fixtures,
+				".",
+				"never-open-this", // baseTime + 1h
+				"README.md",       // baseTime
+				"images",          // baseTime
+				"Docs",            // baseTime
+			),
+		},
+		{
+			name:      "reject invalid query param at sort",
+			pathQuery: "/",
+			sortQuery: "invalid",
+			wantCode:  http.StatusBadRequest,
+		},
+		{
+			name:       "reject invalid query param at order",
+			pathQuery:  "/",
+			sortQuery:  "mod_time",
+			orderQuery: "invalid",
+			wantCode:   http.StatusBadRequest,
+		},
 	}
 
 	srv := server.New(st, nil, false)
 	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "/api/entries?path="+url.QueryEscape(tt.pathQuery), nil)
+			q := url.Values{}
+			if tt.pathQuery != "" {
+				q.Set("path", tt.pathQuery)
+			}
+			if tt.sortQuery != "" {
+				q.Set("sort", tt.sortQuery)
+			}
+			if tt.orderQuery != "" {
+				q.Set("order", tt.orderQuery)
+			}
+
+			target := "/api/entries"
+			if encoded := q.Encode(); encoded != "" {
+				target += "?" + encoded
+			}
+
+			r := httptest.NewRequest(http.MethodGet, target, nil)
 			w := httptest.NewRecorder()
 
 			handler.ServeHTTP(w, r)
@@ -86,7 +135,11 @@ func TestReadEntries(t *testing.T) {
 			if err := json.NewDecoder(w.Body).Decode(&got); err != nil {
 				t.Fatalf("failed to decode response body: %v", err)
 			}
-			if !testutil.SameEntrySet(got, tt.wantEntries) {
+			if tt.wantExactOrder {
+				if !slices.Equal(got, tt.wantEntries) {
+					t.Errorf("ReadEntries(%q) order mismatch\n[got]  %+v\n[want] %+v", target, got, tt.wantEntries)
+				}
+			} else if !testutil.SameEntrySet(got, tt.wantEntries) {
 				t.Errorf("ReadEntries(%q) \n[got]\n%+v \n[want]\n%+v", tt.pathQuery, got, tt.wantEntries)
 			}
 		})

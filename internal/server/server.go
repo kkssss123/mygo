@@ -57,7 +57,26 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
-	entries, err := s.storage.GetAllEntries(target)
+	opts := storage.SortOptions{
+		Field: r.URL.Query().Get("sort"),
+		Order: r.URL.Query().Get("order"),
+	}
+
+	switch opts.Field {
+	case "", "name", "mod_time":
+	default:
+		http.Error(w, "invalid sort parameter", http.StatusBadRequest)
+		return
+	}
+
+	switch opts.Order {
+	case "", "asc", "desc":
+	default:
+		http.Error(w, "invalid order parameter", http.StatusBadRequest)
+		return
+	}
+
+	entries, err := s.storage.GetAllEntries(target, opts)
 	if err != nil {
 		translateError(w, err)
 		return

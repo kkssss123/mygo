@@ -130,3 +130,18 @@ func SameEntrySet(got, want []storage.Entry) bool {
 	slices.SortFunc(wantSorted, sortByName)
 	return slices.Equal(gotSorted, wantSorted)
 }
+
+func WantSortedEntries(fixtures map[string]Fixture, targetDir string, names ...string) []storage.Entry {
+	targetDir = storage.NormalizePath(targetDir)
+	entries := make([]storage.Entry, 0, len(names))
+	for _, name := range names {
+		p := name
+		if targetDir != "." {
+			p = path.Join(targetDir, name)
+		}
+		if f, exists := fixtures[p]; exists {
+			entries = append(entries, f.toEntry())
+		}
+	}
+	return entries
+}
