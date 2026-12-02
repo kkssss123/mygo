@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -9,14 +10,14 @@ import (
 
 type statusRecorder struct {
 	http.ResponseWriter
-	code        int
+	status      int
 	wroteHeader bool
 }
 
 func newStatusRecorder(w http.ResponseWriter) *statusRecorder {
 	return &statusRecorder{
 		ResponseWriter: w,
-		code:           http.StatusOK,
+		status:         http.StatusOK,
 	}
 }
 
@@ -29,10 +30,18 @@ func (sr *statusRecorder) Write(b []byte) (int, error) {
 
 func (sr *statusRecorder) WriteHeader(statuscode int) {
 	if !sr.wroteHeader {
-		sr.code = statuscode
+		sr.status = statuscode
 		sr.wroteHeader = true
 	}
 	sr.ResponseWriter.WriteHeader(statuscode)
+}
+
+type ctxKeyErr struct{}
+
+func setRequestError(r *http.Request, err error) {
+	if errPtr, ok := r.Context().Value(ctxKeyErr{}).(*error); ok && errPtr != nil {
+		*errPtr = err
+	}
 }
 
 func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler {
@@ -40,17 +49,32 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			sr := newStatusRecorder(w)
+			errPtr := new(error)
+			r = r.WithContext(context.WithValue(r.Context(), ctxKeyErr{}, errPtr))
 
 			next.ServeHTTP(sr, r)
 
-			logger.Info("http request",
+			level := slog.LevelInfo
+			switch {
+			case sr.status >= 500:
+				level = slog.LevelError
+			case sr.status >= 400:
+				level = slog.LevelWarn
+			}
+
+			attrs := []any {
 				"method", r.Method,
 				"path", r.URL.RequestURI(),
 				"protocol", r.Proto,
-				"status", sr.code,
-				"duration", time.Since(start),
+				"status", sr.status,
+				"duration_ms", float64(time.Since(start))/float64(time.Millisecond),
 				"remote", r.RemoteAddr,
-			)
+			}
+			if level >= slog.LevelWarn && *errPtr != nil {
+				attrs = append(attrs, "error", (*errPtr).Error())
+			}
+
+			logger.Log(r.Context(), level, "http request", attrs...)
 		})
 	}
 }

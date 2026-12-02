@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"time"
 )
 
 type consoleHandler struct {
@@ -31,12 +30,12 @@ func (c *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 
 	if r.Message == "http request" {
 		var (
-			remote   string
-			method   string
-			rawURI   string
-			proto    string
-			status   int
-			duration time.Duration
+			remote     string
+			method     string
+			rawURI     string
+			proto      string
+			status     int
+			durationMs float64
 		)
 
 		r.Attrs(func(a slog.Attr) bool {
@@ -51,8 +50,8 @@ func (c *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 				proto = a.Value.String()
 			case "status":
 				status = int(a.Value.Int64())
-			case "duration":
-				duration = a.Value.Duration()
+			case "duration_ms":
+				durationMs = a.Value.Float64()
 			}
 			return true
 		})
@@ -62,7 +61,7 @@ func (c *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 			displayURI = rawURI
 		}
 
-		msg = fmt.Sprintf("%-9s %s - \"%s %s %s\" %d %s (%v)\n",
+		msg = fmt.Sprintf("%-9s %s - \"%s %s %s\" %d %s (%.2fms)\n",
 			r.Level.String()+":",
 			remote,
 			method,
@@ -70,7 +69,7 @@ func (c *consoleHandler) Handle(_ context.Context, r slog.Record) error {
 			proto,
 			status,
 			http.StatusText(status),
-			duration.Round(time.Microsecond),
+			durationMs,
 		)
 	} else {
 		var err string

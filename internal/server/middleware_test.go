@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,7 @@ func TestLoggingMiddleware(t *testing.T) {
 		}
 
 		consoleOut := consoleBuf.String()
-		if !strings.Contains(consoleOut, `INFO:     127.0.0.1:54321 - "POST /api/items HTTP/1.1" 201 Created`) {
+		if !strings.Contains(consoleOut, `INFO:     127.0.0.1:54321 - "POST /api/items HTTP/1.1" 201 Created`) || !strings.Contains(consoleOut, "ms)") {
 			t.Errorf("unexpected console output: %q", consoleOut)
 		}
 
@@ -41,6 +42,12 @@ func TestLoggingMiddleware(t *testing.T) {
 		}
 		if entry["status"] != float64(http.StatusCreated) || entry["method"] != "POST" {
 			t.Errorf("unexpected JSON fields: %+v", entry)
+		}
+		if _, ok := entry["duration_ms"].(float64); !ok {
+			t.Errorf("expected float64 duration_ms, got %T (%v)", entry["duration_ms"], entry["duration_ms"])
+		}
+		if _, exists := entry["error"]; exists {
+			t.Errorf("expected no error field on 2xx response, got %v", entry["error"])
 		}
 	})
 
@@ -63,6 +70,67 @@ func TestLoggingMiddleware(t *testing.T) {
 		}
 		if !strings.Contains(consoleBuf.String(), "200 OK") {
 			t.Errorf("expected 200 OK in console output, got %q", consoleBuf.String())
+		}
+	})
+
+	t.Run("logs 4xx responses at WARN level and includes request error in JSON only", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			setRequestError(r, errors.New("permission denied"))
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		})
+
+		handler := loggingMiddleware(logger)(next)
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/secret", nil)
+		r.RemoteAddr = "127.0.0.1:54321"
+		handler.ServeHTTP(w, r)
+
+		consoleOut := consoleBuf.String()
+		if !strings.HasPrefix(consoleOut, `WARN:     127.0.0.1:54321 - "GET /secret HTTP/1.1" 403 Forbidden`) {
+			t.Errorf("unexpected console output: %q", consoleOut)
+		}
+		if strings.Contains(consoleOut, "permission denied") {
+			t.Errorf("expected console output not to leak raw error detail, got %q", consoleOut)
+		}
+
+		var entry map[string]any
+		if err := json.Unmarshal(fileBuf.Bytes(), &entry); err != nil {
+			t.Fatalf("failed to unmarshal JSON log: %v", err)
+		}
+		if entry["level"] != "WARN" || entry["error"] != "permission denied" {
+			t.Errorf("unexpected JSON fields: %+v", entry)
+		}
+	})
+
+	t.Run("logs 5xx responses at ERROR level with request error", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			setRequestError(r, errors.New("unexpected io error"))
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		})
+
+		handler := loggingMiddleware(logger)(next)
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/broken", nil)
+		handler.ServeHTTP(w, r)
+
+		if !strings.HasPrefix(consoleBuf.String(), "ERROR:") {
+			t.Errorf("expected ERROR prefix in console output, got %q", consoleBuf.String())
+		}
+
+		var entry map[string]any
+		if err := json.Unmarshal(fileBuf.Bytes(), &entry); err != nil {
+			t.Fatalf("failed to unmarshal JSON log: %v", err)
+		}
+		if entry["level"] != "ERROR" || entry["error"] != "unexpected io error" {
+			t.Errorf("unexpected JSON fields: %+v", entry)
 		}
 	})
 }
@@ -94,7 +162,7 @@ func TestRecoveryMiddleware(t *testing.T) {
 		if consoleLines[0] != "ERROR:    panic recovered: some panic" {
 			t.Errorf("consoleLines[0] = %q, want %q", consoleLines[0], "ERROR:    panic recovered: some panic")
 		}
-		if !strings.Contains(consoleLines[1], `INFO:     127.0.0.1:54321 - "GET /api/entries?path=test HTTP/1.1" 500 Internal Server Error`) {
+		if !strings.Contains(consoleLines[1], `ERROR:    127.0.0.1:54321 - "GET /api/entries?path=test HTTP/1.1" 500 Internal Server Error`) {
 			t.Errorf("consoleLines[1] = %q, unexpected log format", consoleLines[1])
 		}
 

@@ -78,12 +78,13 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := s.storage.GetAllEntries(target, opts)
 	if err != nil {
-		translateError(w, err)
+		translateError(w, r, err)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(entries); err != nil {
+		setRequestError(r, err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
@@ -92,7 +93,7 @@ func (s *Server) ServeFile(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	stream, info, err := s.storage.OpenFile(target)
 	if err != nil {
-		translateError(w, err)
+		translateError(w, r, err)
 		return
 	}
 	defer stream.Close()
@@ -119,7 +120,8 @@ func (s *Server) ServeFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, info.Name(), info.ModTime(), stream)
 }
 
-func translateError(w http.ResponseWriter, err error) {
+func translateError(w http.ResponseWriter, r *http.Request, err error) {
+	setRequestError(r, err)
 	switch {
 	case errors.Is(err, fs.ErrInvalid), strings.Contains(err.Error(), "path escapes from parent"):
 		http.Error(w, "Bad Request", http.StatusBadRequest)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestNewLogger(t *testing.T) {
@@ -19,11 +18,11 @@ func TestNewLogger(t *testing.T) {
 			"path", "/api/files?path=%EA%B0%80%E3%81%82",
 			"protocol", "HTTP/1.1",
 			"status", 200,
-			"duration", time.Second,
+			"duration_ms", float64(0.12),
 		)
 
 		got := consoleBuf.String()
-		want := `INFO:     127.0.0.1:54321 - "GET /api/files?path=가あ HTTP/1.1" 200 OK (1s)` + "\n"
+		want := `INFO:     127.0.0.1:54321 - "GET /api/files?path=가あ HTTP/1.1" 200 OK (0.12ms)` + "\n"
 		if got != want {
 			t.Errorf("console output = %q, want %q", got, want)
 		}
