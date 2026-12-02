@@ -23,7 +23,7 @@ function activeTheme() {
 function renderThemeButtons() {
     const dark = activeTheme() === "dark";
     document.querySelectorAll(".theme-toggle").forEach((btn) => {
-        btn.querySelector(".theme-label").textContent = dark ? "라이트 모드로 전환" : "다크 모드로 전환";
+        btn.querySelector(".theme-label").textContent = dark ? "밝게 보기" : "어둡게 보기";
         btn.querySelector(".theme-icon").innerHTML = dark ? THEME_ICONS.sun : THEME_ICONS.moon;
     });
 }
@@ -806,6 +806,10 @@ const viewerMenuBtn = document.getElementById("viewer-menu-btn");
 const viewerModeBtn = document.getElementById("viewer-mode");
 const viewerModeLabel = document.getElementById("viewer-mode-label");
 const viewerSpreadBtn = document.getElementById("viewer-spread");
+const viewerSpreadLabel = document.getElementById("viewer-spread-label");
+const viewerSpreadIcon = document.getElementById("viewer-spread-icon");
+const SPREAD_ICON_TWO = '<rect x="3" y="5" width="8" height="14" rx="1.5"/><rect x="13" y="5" width="8" height="14" rx="1.5"/>';
+const SPREAD_ICON_ONE = '<rect x="7" y="4" width="10" height="16" rx="1.5"/>';
 const viewerRtlBtn = document.getElementById("viewer-rtl");
 
 function loadPref(key, fallback) {
@@ -1128,7 +1132,9 @@ function updateViewerInfo() {
     viewerModeLabel.textContent = viewerMode === "vertical" ? "가로로 보기" : "세로로 보기";
     viewerSpreadBtn.hidden = viewerMode === "vertical";
     viewerSpreadBtn.disabled = !isImage;
-    viewerSpreadBtn.setAttribute("aria-checked", String(viewerSpread));
+    // 체크 표시 대신 누르면 바뀔 보기 방식을 글자와 아이콘으로 보여준다.
+    viewerSpreadLabel.textContent = viewerSpread ? "1장씩 보기" : "2장씩 보기";
+    viewerSpreadIcon.innerHTML = viewerSpread ? SPREAD_ICON_ONE : SPREAD_ICON_TWO;
     viewerRtlBtn.hidden = !spreadOn();
     viewerRtlBtn.disabled = !isImage;
     viewerRtlBtn.setAttribute("aria-checked", String(viewerRtl));

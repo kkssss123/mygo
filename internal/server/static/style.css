@@ -679,8 +679,7 @@ html.viewer-open { overflow: hidden; }
   top: calc(100% + 4px);
   right: max(8px, env(safe-area-inset-right, 0px));
   width: max-content;
-  min-width: 160px;
-  max-width: 220px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -693,7 +692,7 @@ html.viewer-open { overflow: hidden; }
   gap: 10px;
   width: 100%;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0 14px;
   border: 0;
   border-radius: 8px;
   white-space: nowrap;
@@ -709,17 +708,19 @@ html.viewer-open { overflow: hidden; }
 .viewer-menu-item:disabled { opacity: 0.35; cursor: default; }
 .viewer-menu-item:disabled:active { background: transparent; }
 .viewer-menu-item > span:not(.viewer-check) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 체크가 꺼져 있으면 자리를 차지하지 않아 오른쪽 빈 공간이 생기지 않는다. */
 .viewer-check {
+  display: none;
   flex: none;
   width: 14px;
   height: 8px;
-  margin-right: 2px;
+  margin-left: 2px;
   border-left: 2.5px solid var(--accent);
   border-bottom: 2.5px solid var(--accent);
   transform: translateY(-2px) rotate(-45deg);
   opacity: 0;
 }
-[aria-checked="true"] > .viewer-check { opacity: 1; }
+[aria-checked="true"] > .viewer-check { display: block; opacity: 1; }
 @media (hover: hover) {
   .viewer-menu-item:hover:not(:disabled) { background: var(--press); }
 }

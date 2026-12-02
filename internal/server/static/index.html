@@ -84,10 +84,9 @@
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="8" rx="1.5"/><rect x="5" y="13" width="14" height="8" rx="1.5"/></svg>
           <span id="viewer-mode-label">세로로 보기</span>
         </button>
-        <button id="viewer-spread" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1.5"/><rect x="13" y="5" width="8" height="14" rx="1.5"/></svg>
-          <span>2장씩 보기</span>
-          <span class="viewer-check" aria-hidden="true"></span>
+        <button id="viewer-spread" class="viewer-menu-item" type="button" role="menuitem">
+          <svg id="viewer-spread-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="8" height="14" rx="1.5"/><rect x="13" y="5" width="8" height="14" rx="1.5"/></svg>
+          <span id="viewer-spread-label">2장씩 보기</span>
         </button>
         <button id="viewer-rtl" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false" hidden>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H5"/><path d="M10 7l-5 5 5 5"/></svg>
@@ -96,7 +95,7 @@
         </button>
         <button id="viewer-fullscreen" class="viewer-menu-item" type="button" role="menuitemcheckbox" aria-checked="false" hidden>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-          <span>전체화면 전환</span>
+          <span>전체 화면</span>
           <span class="viewer-check" aria-hidden="true"></span>
         </button>
         <button id="viewer-theme" class="viewer-menu-item theme-toggle" type="button" role="menuitem">
