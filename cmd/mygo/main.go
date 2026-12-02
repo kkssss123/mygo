@@ -37,6 +37,10 @@ func run(args []string) error {
 		}
 		return fmt.Errorf("load configuration: %w", err)
 	}
+	if cfg.PrintVersion {
+		fmt.Println("MyGo", config.Version)
+		return nil
+	}
 
 	logger, closeLog, err := setupLogger(cfg.LogPath)
 	if err != nil {
@@ -96,8 +100,12 @@ func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) erro
 		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
 	}
 
-	logger.Info(fmt.Sprintf("Server listening on %s (log file: %s)", srv.Addr, cfg.LogPath))
-	printURL(cfg)
+	logger.Info("Server started",
+		"version", config.Version,
+		"addr", srv.Addr,
+		"log_file", cfg.LogPath,
+	)
+	printURL(cfg, srv.Addr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -133,10 +141,13 @@ func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) erro
 	return nil
 }
 
-func printURL(cfg config.Config) {
+func printURL(cfg config.Config, addr string) {
 	urls := resolveAccessURLs(cfg)
 
-	fmt.Printf("\n  Local:   %s\n", urls[0])
+	fmt.Printf("\n  MyGo %s\n", config.Version)
+	fmt.Printf("  Listen:  %s\n", addr)
+	fmt.Printf("  Log:     %s\n", cfg.LogPath)
+	fmt.Printf("  Local:   %s\n", urls[0])
 	for _, u := range urls[1:] {
 		fmt.Printf("  Network: %s\n", u)
 	}
