@@ -26,7 +26,7 @@ func TestLoad(t *testing.T) {
 		want config.Config
 	}{
 		{
-			name:        "defaults when neither env nor flags are set",
+			name: "defaults when neither env nor flags are set",
 			envs: map[string]string{},
 			args: nil,
 			want: config.Config{
@@ -208,4 +208,26 @@ func TestLoad_Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoad_PrintVersion(t *testing.T) {
+	t.Run("default is false", func(t *testing.T) {
+		cfg, err := config.Load([]string{})
+		if err != nil {
+			t.Fatalf("Load() unexpected error: %v", err)
+		}
+		if cfg.PrintVersion {
+			t.Errorf("expected PrintVersion to be false, got true")
+		}
+	})
+
+	t.Run("flag -version sets PrintVersion to true", func(t *testing.T) {
+		cfg, err := config.Load([]string{"-version"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !cfg.PrintVersion {
+			t.Errorf("expected PrintVersion to be true, got false")
+		}
+	})
 }

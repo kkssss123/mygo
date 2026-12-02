@@ -79,3 +79,15 @@ func TestRun_InvalidRootAndHelp(t *testing.T) {
 		t.Fatal("expected error when root directory does not exist, got nil")
 	}
 }
+
+func TestRun_VersionFlag(t *testing.T) {
+	org := config.Version
+	config.Version = "v1.1.1-test"
+	t.Cleanup(func() {
+		config.Version = org
+	})
+
+	if err := run([]string{"-version"}); err != nil {
+		t.Fatalf("expected nil error for -version flag, got: %v", err)
+	}
+}

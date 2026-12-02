@@ -9,15 +9,18 @@ import (
 	"strconv"
 )
 
+var Version = "dev"
+
 type Config struct {
-	RootDir   string
-	LogPath   string
-	Host      string
-	Port      int
-	PublicURL string
-	TLSCert   string
-	TLSKey    string
-	Dev       bool
+	RootDir      string
+	LogPath      string
+	Host         string
+	Port         int
+	PublicURL    string
+	TLSCert      string
+	TLSKey       string
+	Dev          bool
+	PrintVersion bool
 }
 
 func Load(args []string) (Config, error) {
@@ -52,6 +55,7 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&cfg.TLSCert, "tls-cert", os.Getenv("MYGO_TLS_CERT"), "TLS cert path (env: MYGO_TLS_CERT)")
 	fs.StringVar(&cfg.TLSKey, "tls-key", os.Getenv("MYGO_TLS_KEY"), "TLS key path (env: MYGO_TLS_KEY)")
 	fs.BoolVar(&cfg.Dev, "dev", dev, "enable dev mode (env: MYGO_DEV)")
+	fs.BoolVar(&cfg.PrintVersion, "version", false, "print build version")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
