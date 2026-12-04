@@ -57,6 +57,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
+	query := r.URL.Query().Get("q")
 	opts := storage.SortOptions{
 		Field: r.URL.Query().Get("sort"),
 		Order: r.URL.Query().Get("order"),
@@ -76,7 +77,15 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.storage.GetAllEntries(target, opts)
+	var (
+		entries []storage.Entry
+		err     error
+	)
+	if query != "" {
+		entries, err = s.storage.SearchEntries(r.Context(), target, query, opts)
+	} else {
+		entries, err = s.storage.GetAllEntries(target, opts)
+	}
 	if err != nil {
 		translateError(w, r, err)
 		return

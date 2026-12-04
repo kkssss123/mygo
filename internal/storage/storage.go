@@ -2,10 +2,12 @@ package storage
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -17,11 +19,15 @@ import (
 type Entry struct {
 	IsDir   bool   `json:"is_dir"`
 	Name    string `json:"name"`
+	Path    string `json:"path"`
 	Size    int64  `json:"size"`
 	ModTime string `json:"mod_time"`
 }
 
-var caser = cases.Fold()
+var (
+	caser = cases.Fold()
+	maxSearchResults = 200
+)
 
 type sortEntry struct {
 	entry    Entry
@@ -62,20 +68,107 @@ func (s *Storage) GetAllEntries(target string, opts SortOptions) ([]Entry, error
 		}
 		isDir := info.IsDir()
 		name := info.Name()
+		relPath := name
+		if target != "." {
+			relPath = path.Join(target, name)
+		}
 		var size int64
 		if !isDir {
 			size = info.Size()
 		}
+
 		wrapped = append(wrapped, sortEntry{
 			entry: Entry{
 				IsDir:   isDir,
 				Name:    name,
+				Path:    relPath,
 				Size:    size,
 				ModTime: info.ModTime().UTC().Format(time.RFC3339),
 			},
 			foldName: caser.String(norm.NFC.String(name)),
 			modTime:  info.ModTime(),
 		})
+	}
+
+	sortEntries(wrapped, opts)
+
+	entries := make([]Entry, len(wrapped))
+	for i, w := range wrapped {
+		entries[i] = w.entry
+	}
+	return entries, nil
+}
+
+func (s *Storage) SearchEntries(ctx context.Context, target, query string, opts SortOptions) ([]Entry, error) {
+	target = NormalizePath(target)
+	if info, err := fs.Stat(s.fsys, target); err != nil {
+		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%w: %q is not a directory", fs.ErrInvalid, target)
+	}
+
+	foldedQuery := caser.String(norm.NFC.String(strings.TrimSpace(query)))
+	if foldedQuery == "" {
+		return []Entry{}, nil
+	}
+
+	var wrapped []sortEntry
+	err := fs.WalkDir(s.fsys, target, func(p string, d fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrPermission) {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			return walkErr
+		}
+
+		if p == target {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				return nil
+			}
+			return err
+		}
+
+		name := info.Name()
+		foldName := caser.String(norm.NFC.String(name))
+		if !strings.Contains(foldName, foldedQuery) {
+			return nil
+		}
+		isDir := info.IsDir()
+		var size int64
+		if !isDir {
+			size = info.Size()
+		}
+
+		wrapped = append(wrapped, sortEntry{
+			entry: Entry{
+				IsDir:   isDir,
+				Name:    name,
+				Path:    p,
+				Size:    size,
+				ModTime: info.ModTime().UTC().Format(time.RFC3339),
+			},
+			foldName: foldName,
+			modTime:  info.ModTime(),
+		})
+
+		if len(wrapped) >= maxSearchResults {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	sortEntries(wrapped, opts)

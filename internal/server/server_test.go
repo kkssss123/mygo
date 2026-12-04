@@ -144,6 +144,54 @@ func TestReadEntries(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("searches recursively when q query parameter is provided", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/entries?q=note", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+		}
+
+		var got []storage.Entry
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("failed to unmarshal response: %v", err)
+		}
+
+		want := []storage.Entry{fixtures["Docs/archive/2026/note.txt"].ToEntry()}
+		if !testutil.SameEntrySet(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("scopes search to path parameter", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/entries?path=images&q=note", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+
+		var got []storage.Entry
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("failed to unmarshal response: %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("expected empty entries, got %+v", got)
+		}
+	})
+
+	t.Run("returns 400 when search target path escapes root", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/entries?path=Docs/../../&q=note", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
 }
 
 func TestServeFile(t *testing.T) {

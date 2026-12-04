@@ -1,7 +1,9 @@
 package storage_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -76,6 +78,209 @@ func TestGetAllEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetAllEntries_Sort(t *testing.T) {
+	t1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	mapFS := fstest.MapFS{
+		"dirB/keep":        {Mode: fs.ModeDir, ModTime: t1},
+		"dirA/keep":        {Mode: fs.ModeDir, ModTime: t3},
+		"1.jpg":            {Data: []byte("1"), ModTime: t2},
+		"01.jpg":           {Data: []byte("01"), ModTime: t2},
+		"2.jpg":            {Data: []byte("2"), ModTime: t1},
+		"10.jpg":           {Data: []byte("10"), ModTime: t3},
+		"B.txt":            {Data: []byte("B"), ModTime: t2},
+		"a.txt":            {Data: []byte("a"), ModTime: t2},
+		"가.txt":            {Data: []byte("nfc"), ModTime: t1},
+		"\u1102\u1161.txt": {Data: []byte("nfd-na"), ModTime: t1}, // NFD "나.txt"
+	}
+
+	mapFS["dirA"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t3}
+	mapFS["dirB"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t1}
+
+	st := storage.New(mapFS)
+
+	tests := []struct {
+		name string
+		opts storage.SortOptions
+		want []string
+	}{
+		{
+			name: "default (name asc): dirs first, natural order, case-insensitive, NFC/NFD",
+			opts: storage.SortOptions{},
+			want: []string{
+				"dirA",
+				"dirB",
+				"1.jpg",
+				"01.jpg",
+				"2.jpg",
+				"10.jpg",
+				"a.txt",
+				"B.txt",
+				"가.txt",
+				"\u1102\u1161.txt",
+			},
+		},
+		{
+			name: "name desc: files first, reverse natural order",
+			opts: storage.SortOptions{Field: "name", Order: "desc"},
+			want: []string{
+				"\u1102\u1161.txt",
+				"가.txt",
+				"B.txt",
+				"a.txt",
+				"10.jpg",
+				"2.jpg",
+				"01.jpg",
+				"1.jpg",
+				"dirB",
+				"dirA",
+			},
+		},
+		{
+			name: "mod_time asc: dirs first, oldest first, name tie-breaker",
+			opts: storage.SortOptions{Field: "mod_time", Order: "asc"},
+			want: []string{
+				"dirB",             // t1
+				"dirA",             // t3
+				"2.jpg",            // t1
+				"가.txt",            // t1
+				"\u1102\u1161.txt", // t1
+				"1.jpg",            // t2
+				"01.jpg",           // t2
+				"a.txt",            // t2
+				"B.txt",            // t2
+				"10.jpg",           // t3
+			},
+		},
+		{
+			name: "mod_time desc: files first, newest first, reverse name tie-breaker",
+			opts: storage.SortOptions{Field: "mod_time", Order: "desc"},
+			want: []string{
+				"10.jpg",           // t3
+				"B.txt",            // t2
+				"a.txt",            // t2
+				"01.jpg",           // t2
+				"1.jpg",            // t2
+				"\u1102\u1161.txt", // t1
+				"가.txt",            // t1
+				"2.jpg",            // t1
+				"dirA",             // t3
+				"dirB",             // t1
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotEntries, err := st.GetAllEntries(".", tt.opts)
+			if err != nil {
+				t.Fatalf("GetAllEntries() unexpected error: %v", err)
+			}
+
+			gotNames := make([]string, len(gotEntries))
+			for i, e := range gotEntries {
+				gotNames[i] = e.Name
+			}
+
+			if !slices.Equal(gotNames, tt.want) {
+				t.Errorf("GetAllEntries(%+v)\n[got]  %v\n[want] %v", tt.opts, gotNames, tt.want)
+			}
+		})
+	}
+}
+
+func TestSearchEntries(t *testing.T) {
+	baseTime := time.Date(2026, 12, 4, 19, 0, 0, 0, time.Local)
+	st, fixtures := testutil.SetupTestStorage(t, baseTime)
+
+	tests := []struct {
+		name    string
+		target  string
+		query   string
+		opts    storage.SortOptions
+		want    []storage.Entry
+		wantErr bool
+	}{
+		{
+			name:   "recursive match across nested subdirectories (case-insensitive)",
+			target: ".",
+			query:  "NOTE",
+			want:   []storage.Entry{fixtures["Docs/archive/2026/note.txt"].ToEntry()}, // 또는 testutil 헬퍼
+		},
+		{
+			name:   "scoped to target subdirectory",
+			target: "images",
+			query:  "note",
+			want:   []storage.Entry{},
+		},
+		{
+			name:   "matches directory name as well as files",
+			target: "",
+			query:  "2026",
+			want:   []storage.Entry{fixtures["Docs/archive/2026"].ToEntry()},
+		},
+		{
+			name:   "matches NFC filename with NFD query",
+			target: "images",
+			query:  "가\u110c\u1169\u11a8", // NFD "가족"
+			want:   []storage.Entry{fixtures["images/사진/가족여행.jpg"].ToEntry()},
+		},
+		{
+			name:   "blank query returns empty slice without error",
+			target: ".",
+			query:  "   ",
+			want:   []storage.Entry{},
+		},
+		{
+			name:    "invalid target path returns error",
+			target:  "Docs/../../",
+			query:   "note",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := st.SearchEntries(t.Context(), tt.target, tt.query, tt.opts)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SearchEntries(%q, %q) error = %v, wantErr %v", tt.target, tt.query, err, tt.wantErr)
+			}
+			if !tt.wantErr && !testutil.SameEntrySet(got, tt.want) {
+				t.Errorf("SearchEntries(%q, %q)\n[got]  %+v\n[want] %+v", tt.target, tt.query, got, tt.want)
+			}
+		})
+	}
+
+	t.Run("stops immediately when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		_, err := st.SearchEntries(ctx, ".", "paper", storage.SortOptions{})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("SearchEntries() with canceled ctx error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("caps results at maxSearchResults", func(t *testing.T) {
+		mapFS := make(fstest.MapFS, 250)
+		for i := range 250 {
+			name := fmt.Sprintf("item_%03d.txt", i)
+			mapFS[name] = &fstest.MapFile{Data: []byte("x"), ModTime: baseTime}
+		}
+
+		largeSt := storage.New(mapFS)
+		got, err := largeSt.SearchEntries(t.Context(), ".", "item", storage.SortOptions{})
+		if err != nil {
+			t.Fatalf("SearchEntries() unexpected error: %v", err)
+		}
+		if len(got) != 200 {
+			t.Errorf("len(got) = %d, want 200", len(got))
+		}
+	})
 }
 
 func TestOpenFile(t *testing.T) {
@@ -221,118 +426,5 @@ func TestPermissionDenied(t *testing.T) {
 	}
 	if _, err := st.GetAllEntries("dir", storage.SortOptions{}); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("GetAllEntries() error = %v, want fs.ErrPermission", err)
-	}
-}
-
-func TestGetAllEntries_Sort(t *testing.T) {
-	t1 := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	t2 := time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)
-	t3 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
-
-	mapFS := fstest.MapFS{
-		"dirB/keep":        {Mode: fs.ModeDir, ModTime: t1},
-		"dirA/keep":        {Mode: fs.ModeDir, ModTime: t3},
-		"1.jpg":            {Data: []byte("1"), ModTime: t2},
-		"01.jpg":           {Data: []byte("01"), ModTime: t2},
-		"2.jpg":            {Data: []byte("2"), ModTime: t1},
-		"10.jpg":           {Data: []byte("10"), ModTime: t3},
-		"B.txt":            {Data: []byte("B"), ModTime: t2},
-		"a.txt":            {Data: []byte("a"), ModTime: t2},
-		"가.txt":            {Data: []byte("nfc"), ModTime: t1},
-		"\u1102\u1161.txt": {Data: []byte("nfd-na"), ModTime: t1}, // NFD "나.txt"
-	}
-
-	mapFS["dirA"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t3}
-	mapFS["dirB"] = &fstest.MapFile{Mode: fs.ModeDir, ModTime: t1}
-
-	st := storage.New(mapFS)
-
-	tests := []struct {
-		name string
-		opts storage.SortOptions
-		want []string
-	}{
-		{
-			name: "default (name asc): dirs first, natural order, case-insensitive, NFC/NFD",
-			opts: storage.SortOptions{},
-			want: []string{
-				"dirA",
-				"dirB",
-				"1.jpg",
-				"01.jpg",
-				"2.jpg",
-				"10.jpg",
-				"a.txt",
-				"B.txt",
-				"가.txt",
-				"\u1102\u1161.txt",
-			},
-		},
-		{
-			name: "name desc: files first, reverse natural order",
-			opts: storage.SortOptions{Field: "name", Order: "desc"},
-			want: []string{
-				"\u1102\u1161.txt",
-				"가.txt",
-				"B.txt",
-				"a.txt",
-				"10.jpg",
-				"2.jpg",
-				"01.jpg",
-				"1.jpg",
-				"dirB",
-				"dirA",
-			},
-		},
-		{
-			name: "mod_time asc: dirs first, oldest first, name tie-breaker",
-			opts: storage.SortOptions{Field: "mod_time", Order: "asc"},
-			want: []string{
-				"dirB",             // t1
-				"dirA",             // t3
-				"2.jpg",            // t1
-				"가.txt",            // t1
-				"\u1102\u1161.txt", // t1
-				"1.jpg",            // t2
-				"01.jpg",           // t2
-				"a.txt",            // t2
-				"B.txt",            // t2
-				"10.jpg",           // t3
-			},
-		},
-		{
-			name: "mod_time desc: files first, newest first, reverse name tie-breaker",
-			opts: storage.SortOptions{Field: "mod_time", Order: "desc"},
-			want: []string{
-				"10.jpg",           // t3
-				"B.txt",            // t2
-				"a.txt",            // t2
-				"01.jpg",           // t2
-				"1.jpg",            // t2
-				"\u1102\u1161.txt", // t1
-				"가.txt",            // t1
-				"2.jpg",            // t1
-				"dirA",             // t3
-				"dirB",             // t1
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotEntries, err := st.GetAllEntries(".", tt.opts)
-			if err != nil {
-				t.Fatalf("GetAllEntries() unexpected error: %v", err)
-			}
-
-			gotNames := make([]string, len(gotEntries))
-			for i, e := range gotEntries {
-				gotNames[i] = e.Name
-			}
-
-			if !slices.Equal(gotNames, tt.want) {
-				t.Errorf("GetAllEntries(%+v)\n[got]  %v\n[want] %v", tt.opts, gotNames, tt.want)
-			}
-		})
 	}
 }
