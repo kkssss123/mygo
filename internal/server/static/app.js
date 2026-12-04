@@ -75,11 +75,28 @@ function fileFromUrl() {
     return new URLSearchParams(location.search).get("file") || "";
 }
 
-function urlForPath(path, file = "") {
+function queryFromUrl() {
+    return (new URLSearchParams(location.search).get("q") || "").trim();
+}
+
+// file은 루트 기준 상대 경로(entry.path), query는 검색어다.
+function urlForPath(path, file = "", query = "") {
     const q = [];
     if (path) q.push(`path=${encodeURIComponent(path).replace(/%2F/g, "/")}`);
-    if (file) q.push(`file=${encodeURIComponent(file)}`);
+    if (query) q.push(`q=${encodeURIComponent(query)}`);
+    if (file) q.push(`file=${encodeURIComponent(file).replace(/%2F/g, "/")}`);
     return q.length ? `?${q.join("&")}` : location.pathname;
+}
+
+// 항목의 루트 기준 상대 경로. 응답의 entry.path를 그대로 쓰고, 없을 때만 현재 폴더 기준으로 만든다.
+function entryPath(entry) {
+    if (entry.path) return entry.path;
+    return currentPath ? `${currentPath}/${entry.name}` : entry.name;
+}
+
+function parentPathOf(p) {
+    const i = p.lastIndexOf("/");
+    return i === -1 ? "" : p.slice(0, i);
 }
 
 // push: true면 히스토리에 새 항목 추가, false면 추가하지 않음(popstate/초기 로드)
@@ -117,7 +134,7 @@ function applySort(nextSort, nextOrder) {
         localStorage.setItem("mygo-order", sortOrder);
     } catch (e) { /* 저장 불가 환경은 무시 */ }
     renderSortControls();
-    loadEntries(currentPath, false); // 같은 폴더를 새 정렬로 다시 요청한다.
+    loadEntries(currentPath, false, currentQuery); // 같은 폴더(검색어 유지)를 새 정렬로 다시 요청한다.
 }
 
 sortBar.querySelectorAll(".sort-opt").forEach((b) => {
@@ -126,36 +143,282 @@ sortBar.querySelectorAll(".sort-opt").forEach((b) => {
 sortOrderBtn.addEventListener("click", () => applySort(sortBy, sortOrder === "asc" ? "desc" : "asc"));
 renderSortControls();
 
-async function loadEntries(path, push = true) {
+const MAX_SEARCH_RESULTS = 200; // 백엔드 maxSearchResults와 같은 값
+const searchNotice = document.getElementById("search-notice");
+const searchProgress = document.getElementById("search-progress");
+let currentQuery = "";
+let listCtrl = null;
+// 일반 탐색으로 불러온 현재 폴더 전체 목록. 1단 로컬 필터링과 검색어 삭제 시 즉시 복원에 쓴다.
+let folderCache = null; // { path, sort, order, entries }
+// 서버(하위 폴더 포함) 검색 결과를 기다리는 중인지
+let searchPending = false;
+
+function cachedFolder() {
+    const c = folderCache;
+    return c && c.path === currentPath && c.sort === sortBy && c.order === sortOrder ? c : null;
+}
+
+// 화면 목록을 덮어쓰지 않고 작은 배지로만 "하위 폴더 검색 중"을 표시한다.
+function setSearchPending(on) {
+    searchPending = on;
+    searchProgress.hidden = !on;
+}
+
+// 진행 중인 목록 요청을 취소하고, 늦게 도착하는 응답도 무시되게 한다.
+function cancelListRequest() {
+    loadSeq++;
+    if (listCtrl) listCtrl.abort();
+    listCtrl = null;
+}
+
+// 요청 없이 목록을 바로 그린다(1단 로컬 필터링/캐시 복원).
+function showEntries(entries) {
+    currentEntries = entries;
+    selectedKeys.clear();
+    renderEntries(entries);
+    updateSelectUi();
+    renderListStatus();
+    resetScroll();
+}
+
+// q가 비어 있으면 path의 직계 목록, 있으면 path 하위 재귀 검색 결과를 불러온다.
+// push: true면 주소를 갱신한다(폴더가 바뀌면 pushState, 검색어만 바뀌면 replaceState).
+// 성공하면 true, 실패하거나 더 새 요청에 밀려 취소되면 false를 반환한다.
+async function loadEntries(path, push = true, q = "") {
     const seq = ++loadSeq;
+    // 탐색(홈/경로/폴더/뒤로가기)으로 시작된 요청인지 이 요청에만 묶어 둔다. 취소돼도 다른 요청에 새지 않는다.
+    const forceSync = forceSearchSync;
+    forceSearchSync = false;
+    if (listCtrl) listCtrl.abort(); // 진행 중인 이전 요청은 취소한다(백엔드 r.Context()도 취소된다).
+    const ctrl = new AbortController();
+    listCtrl = ctrl;
+    // 검색은 기존 목록(1단 결과 등)을 그대로 둔 채 배지로만 진행 상태를 보여준다.
+    setSearchPending(!!q);
     let entries;
     try {
-        const res = await fetch(
-            `/api/entries?path=${encodeURIComponent(path)}&sort=${sortBy}&order=${sortOrder}`
-        );
+        const params = new URLSearchParams({ path, sort: sortBy, order: sortOrder });
+        if (q) params.set("q", q);
+        const res = await fetch(`/api/entries?${params}`, { signal: ctrl.signal });
         if (!res.ok) throw new Error(res.status);
         entries = await res.json();
     } catch (e) {
-        if (seq !== loadSeq) return;
+        if (e.name === "AbortError" || ctrl.signal.aborted || seq !== loadSeq) return false;
+        setSearchPending(false);
         entryList.innerHTML = "";
-        statusMsg.textContent = "목록을 불러오지 못했습니다.";
+        searchNotice.hidden = true;
+        statusMsg.textContent = q ? "검색하지 못했습니다." : "목록을 불러오지 못했습니다.";
         statusMsg.className = "status is-error";
         statusMsg.hidden = false;
-        return;
+        return false;
+    } finally {
+        if (listCtrl === ctrl) listCtrl = null;
     }
-    if (seq !== loadSeq) return;
-    statusMsg.hidden = true;
+    if (seq !== loadSeq) return false;
+    if (!Array.isArray(entries)) entries = [];
+    setSearchPending(false);
+    if (!q) folderCache = { path, sort: sortBy, order: sortOrder, entries };
     const changed = path !== currentPath;
+    const qChanged = q !== currentQuery;
     if (changed) setSelectMode(false); // 폴더가 바뀌면 선택 모드를 끝낸다.
+    if (changed && !q) setSearchOpen(false); // 검색 없이 다른 폴더로 이동하면 하단 검색 바를 닫는다.
     currentPath = path;
-    if (push && changed) history.pushState({ path }, "", urlForPath(path));
+    currentQuery = q;
+    if (push && changed) history.pushState({ path, q }, "", urlForPath(path, "", q));
+    else if (push && qChanged) history.replaceState({ path, q }, "", urlForPath(path, "", q));
+    syncSearchInput(forceSync);
     renderBreadcrumb();
-    btnUp.disabled = currentPath === "";
+    btnUp.disabled = currentPath === "" && !currentQuery;
     currentEntries = entries;
-    selectedNames.clear();
+    selectedKeys.clear();
     renderEntries(entries);
     updateSelectUi();
+    renderListStatus();
     resetScroll();
+    return true;
+}
+
+function renderListStatus() {
+    const n = currentEntries.length;
+    searchNotice.hidden = !(currentQuery && n >= MAX_SEARCH_RESULTS);
+    searchNotice.textContent = `상위 ${MAX_SEARCH_RESULTS}개 결과만 표시됩니다.`;
+    // 서버 결과를 기다리는 동안에는 "결과 없음"을 띄우지 않는다(하위 폴더에서 나올 수 있다).
+    if (currentQuery && n === 0 && !searchPending) {
+        statusMsg.textContent = `'${currentQuery}'에 대한 검색 결과가 없습니다.`;
+        statusMsg.className = "status";
+        statusMsg.hidden = false;
+    } else {
+        statusMsg.hidden = true;
+    }
+}
+
+// ---------- 검색 입력 (하단 검색 바) ----------
+const searchForm = document.getElementById("search-form");
+const searchInput = document.getElementById("search-input");
+const searchClear = document.getElementById("search-clear");
+const searchToggle = document.getElementById("search-toggle");
+const SEARCH_DEBOUNCE_MS = 300;
+let searchTimer = null;
+let searchOpen = false;
+
+// 헤더 돋보기: 바가 열려 있거나 검색어가 적용 중이면 활성 표시
+function renderSearchToggle() {
+    searchToggle.setAttribute("aria-expanded", String(searchOpen));
+    searchToggle.classList.toggle("is-active", searchOpen || !!currentQuery);
+}
+
+// 바 오른쪽 버튼: 글자가 있으면 지우기(×), 비어 있으면 닫기(접기)
+function renderSearchClear() {
+    const hasText = searchInput.value !== "";
+    searchClear.classList.toggle("has-text", hasText);
+    searchClear.setAttribute("aria-label", hasText ? "검색어 지우기" : "검색 닫기");
+}
+
+function setSearchOpen(open, focus = false) {
+    if (searchOpen !== open) {
+        searchOpen = open;
+        searchForm.hidden = !open;
+        document.documentElement.classList.toggle("search-open", open);
+        if (!open && document.activeElement === searchInput) searchInput.blur();
+        renderSearchToggle();
+        updateKeyboardOffset();
+    }
+    // 모바일에서 키보드가 뜨려면 사용자 동작(클릭) 안에서 바로 focus()해야 한다.
+    if (open && focus) searchInput.focus({ preventScroll: true });
+}
+
+// 주소/탐색으로 검색어가 바뀌었을 때 입력창을 맞춘다. 입력 중인 앞뒤 공백은 건드리지 않는다.
+// 다음 loadEntries 한 번에만 적용: 입력창 포커스와 관계없이 값을 검색어에 맞춘다.
+let forceSearchSync = false;
+
+function syncSearchInput(force = false) {
+    // 입력창에 포커스가 있으면 값은 사용자 것이다. 서버 응답 때 덮어쓰면 IME 조합(한글, 한자 변환)이 끊긴다.
+    // 값은 탐색(뒤로가기, 폴더 이동, /?q= 진입)으로 검색어가 바뀌었을 때만 맞춘다.
+    // 단, 홈/경로/폴더 이동과 뒤로가기는 사용자가 직접 고른 탐색이므로 포커스가 남아 있어도 맞춘다.
+    const sync = force || document.activeElement !== searchInput;
+    if (sync && searchInput.value.trim() !== currentQuery) searchInput.value = currentQuery;
+    // /?q= 직접 진입이나 뒤로가기로 검색 상태가 복원되면 바도 함께 연다.
+    if (currentQuery) setSearchOpen(true);
+    renderSearchClear();
+    renderSearchToggle();
+}
+
+function normalizeForSearch(s) {
+    return s.normalize("NFC").toLowerCase();
+}
+
+// 1단: 캐시된 현재 폴더 목록에서 이름으로 바로 거른다(0ms, 요청 없음).
+function applyLocalFilter(q) {
+    currentQuery = q;
+    history.replaceState({ path: currentPath, q }, "", urlForPath(currentPath, "", q));
+    btnUp.disabled = false;
+    renderSearchToggle();
+    setSearchPending(true); // 곧 2단 서버 검색이 이어진다
+    const cache = cachedFolder();
+    if (cache) {
+        const nq = normalizeForSearch(q);
+        showEntries(cache.entries.filter((e) => normalizeForSearch(e.name).includes(nq)));
+    } else {
+        renderListStatus(); // 캐시가 없으면(예: /?q= 직접 진입) 기존 목록을 둔 채 서버 결과를 기다린다.
+    }
+}
+
+// 검색어를 모두 지웠을 때: 서버 요청 없이 캐시된 폴더 목록으로 즉시 복원한다.
+function restoreFolder() {
+    cancelListRequest();
+    setSearchPending(false);
+    const cache = cachedFolder();
+    if (!cache) {
+        loadEntries(currentPath, true, "");
+        return;
+    }
+    currentQuery = "";
+    history.replaceState({ path: currentPath, q: "" }, "", urlForPath(currentPath));
+    btnUp.disabled = currentPath === "";
+    renderSearchToggle();
+    showEntries(cache.entries);
+}
+
+// 입력값을 1단(즉시)과 2단(디바운스 후 서버)으로 반영한다. immediate면 서버 검색을 바로 보낸다.
+function runSearch(immediate = false) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    const q = searchInput.value.trim();
+    if (!q) {
+        if (currentQuery || searchPending) restoreFolder();
+        return;
+    }
+    if (q !== currentQuery) applyLocalFilter(q);
+    else if (!searchPending && !immediate) return; // 앞뒤 공백만 바뀐 경우
+    const start = () => {
+        searchTimer = null;
+        loadEntries(currentPath, true, q);
+    };
+    if (immediate) start();
+    else searchTimer = setTimeout(start, SEARCH_DEBOUNCE_MS);
+}
+
+function clearSearch() {
+    searchInput.value = "";
+    renderSearchClear();
+    runSearch();
+}
+
+// 글자가 있으면 먼저 지우고, 비어 있으면 바를 닫는다(× 두 번 = 지우고 닫기).
+function clearOrCloseSearch() {
+    if (searchInput.value !== "") {
+        clearSearch();
+        searchInput.focus({ preventScroll: true });
+    } else {
+        clearSearch(); // 공백만 있던 검색어가 적용돼 있으면 정리
+        setSearchOpen(false);
+    }
+}
+
+searchToggle.addEventListener("click", () => {
+    // 닫을 때 검색어는 그대로 둔다(결과 유지, 돋보기는 활성 표시).
+    if (searchOpen) setSearchOpen(false);
+    else setSearchOpen(true, true);
+});
+// 모바일 키보드는 영어도 자동완성 때문에 조합 상태로 입력되므로, 조합 중에도 실시간 검색을 그대로 돌린다.
+searchInput.addEventListener("input", () => {
+    renderSearchClear();
+    runSearch(); // 1단은 즉시, 2단은 300ms 뒤
+});
+let imeEnter = false; // IME 확정용 Enter가 폼 제출(즉시 검색 + blur)로 이어지지 않게 표시
+searchForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (imeEnter) return; // 변환 확정 Enter는 검색 제출이 아니다
+    if (searchTimer) runSearch(true); // Enter는 디바운스를 기다리지 않고 바로 서버 검색
+    searchInput.blur(); // 모바일 키보드를 내린다
+});
+searchInput.addEventListener("keydown", (e) => {
+    // 조합 중 키는 IME가 처리한다(확정 Enter, 변환 취소 Esc).
+    const imeKey = e.isComposing || e.keyCode === 229;
+    if (e.key === "Enter" && imeKey) {
+        imeEnter = true;
+        setTimeout(() => { imeEnter = false; }, 0);
+        return;
+    }
+    if (e.key === "Escape" && !imeKey) {
+        e.preventDefault();
+        clearOrCloseSearch();
+    }
+});
+searchClear.addEventListener("click", clearOrCloseSearch);
+
+// ---------- 가상 키보드 대응 ----------
+// Android Chrome/삼성 인터넷은 viewport의 interactive-widget=resizes-content로 화면이 줄어든다.
+// 이를 지원하지 않는 브라우저(iOS Safari 등)는 visualViewport로 키보드 높이만큼 바를 올린다.
+function updateKeyboardOffset() {
+    const vv = window.visualViewport;
+    let offset = 0;
+    if (vv && searchOpen) offset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty("--kb-offset", `${offset}px`);
+    document.documentElement.classList.toggle("kb-open", offset > 0);
+}
+if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", updateKeyboardOffset);
+    window.visualViewport.addEventListener("scroll", updateKeyboardOffset);
 }
 
 function resetScroll() {
@@ -190,7 +453,7 @@ function renderBreadcrumb() {
         btn.className = "crumb";
         btn.textContent = name;
         const path = parts.slice(0, i + 1).join("/");
-        btn.addEventListener("click", () => loadEntries(path));
+        btn.addEventListener("click", () => navigateTo(path));
         currentPathEl.append(btn);
         const sep = document.createElement("span");
         sep.className = "crumb-sep";
@@ -201,17 +464,62 @@ function renderBreadcrumb() {
     currentPathEl.scrollLeft = currentPathEl.scrollWidth;
 }
 
-btnUp.addEventListener("click", () => loadEntries(""));
+// 경로/홈/폴더 이동은 q 없이 호출하므로 검색어가 초기화된다.
+function navigateTo(path) {
+    clearTimeout(searchTimer);
+    forceSearchSync = true;
+    loadEntries(path);
+}
 
-window.addEventListener("popstate", () => {
-    applyLocation(pathFromUrl(), fileFromUrl());
+btnUp.addEventListener("click", () => navigateTo(""));
+
+window.addEventListener("popstate", async (e) => {
+    clearTimeout(searchTimer);
+    forceSearchSync = true;
+    const state = e.state || {};
+    await applyLocation(pathFromUrl(), fileFromUrl(), queryFromUrl());
+    forceSearchSync = false; // 목록을 다시 불러오지 않은 경우에도 다음 요청으로 새지 않게 한다.
+    // 검색 결과에서 폴더로 들어갔다가 돌아온 경우, 떠날 때의 스크롤 위치를 복원한다.
+    if (typeof state.scrollY === "number" && !isViewerOpen() && state.q === currentQuery) {
+        window.scrollTo(0, state.scrollY);
+    }
 });
 
-async function applyLocation(path, file) {
+// ---------- 검색 결과 → 부모 폴더에서 파일 위치 보여주기 ----------
+function prefersReducedMotion() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+async function revealInFolder(filePath) {
+    clearTimeout(searchTimer);
+    const parent = parentPathOf(filePath); // 루트 파일이면 ""
+    // 뒤로가기로 돌아올 검색 화면의 스크롤 위치를 현재 히스토리 항목에 남긴다.
+    history.replaceState({ ...(history.state || {}), path: currentPath, q: currentQuery, scrollY: window.scrollY },
+        "", location.href);
+    // 부모가 검색 범위 폴더와 같아도 히스토리 항목을 새로 쌓아야 뒤로가기로 검색 결과에 돌아온다.
+    forceSearchSync = true;
+    if (!(await loadEntries(parent, false, ""))) return;
+    history.pushState({ path: parent, q: "" }, "", urlForPath(parent));
+    const li = Array.from(entryList.children).find((el) => el.dataset.key === filePath);
+    if (!li) return;
+    // 렌더링과 이름 말줄임 계산이 끝난 다음 프레임에 스크롤한다.
+    requestAnimationFrame(() => {
+        // block: "center"는 목록 맨 위/아래 항목이면 브라우저가 스크롤 가능한 범위에서 자연스럽게 멈춘다.
+        li.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+        li.classList.remove("is-highlighted");
+        void li.offsetWidth; // 같은 항목을 다시 강조할 때 애니메이션을 처음부터 재생한다.
+        li.classList.add("is-highlighted");
+        li.addEventListener("animationend", () => li.classList.remove("is-highlighted"), { once: true });
+        const row = li.querySelector(".entry");
+        if (row && document.activeElement !== searchInput) row.focus({ preventScroll: true });
+    });
+}
+
+async function applyLocation(path, file, q = "") {
     if (!file) closeViewer();
-    if (path !== currentPath) {
-        await loadEntries(path, false);
-        if (path !== currentPath) return;
+    if (path !== currentPath || q !== currentQuery) {
+        await loadEntries(path, false, q);
+        if (path !== currentPath || q !== currentQuery) return;
     }
     if (file) {
         if (!openViewer(file, false)) closeViewer();
@@ -310,6 +618,15 @@ function buildInfo(entry) {
     name.textContent = entry.name;
     name.dataset.full = entry.name; // 중간 말줄임/토스트용 전체 이름
     info.append(name);
+    if (currentQuery) {
+        // 검색 결과: 같은 이름을 구분할 수 있게 부모 경로를 보조 텍스트로 붙인다.
+        const parent = parentPathOf(entryPath(entry)) || "MyGo";
+        const sub = document.createElement("span");
+        sub.className = "sub-path";
+        sub.textContent = parent;
+        sub.dataset.full = parent;
+        info.append(sub);
+    }
 
     const meta = document.createElement("span");
     meta.className = "meta";
@@ -361,16 +678,21 @@ function middleEllipsis(full, maxWidth, measure) {
 
 // 각 이름 칸의 실제 너비에 맞춰 다시 계산한다. 읽기와 쓰기를 분리해 레이아웃 재계산을 줄인다.
 function fitNames() {
-    const els = Array.from(entryList.querySelectorAll(".name[data-full]"));
+    const els = Array.from(entryList.querySelectorAll(".name[data-full], .sub-path[data-full]"));
     if (els.length === 0) return;
     const widths = els.map((el) => el.clientWidth);
     if (!widths.some((w) => w > 0)) return; // 목록이 숨겨진 상태(뷰어 문서 모드)
-    const cs = getComputedStyle(els[0]);
     if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
-    measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const fonts = new Map(); // 이름과 부모 경로는 글자 크기가 달라 클래스별로 잰다.
     const measure = (s) => measureCtx.measureText(s).width;
     els.forEach((el, i) => {
         if (widths[i] <= 0) return;
+        const cls = el.className;
+        if (!fonts.has(cls)) {
+            const cs = getComputedStyle(el);
+            fonts.set(cls, `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`);
+        }
+        measureCtx.font = fonts.get(cls);
         const next = middleEllipsis(el.dataset.full, widths[i] - 2, measure);
         if (el.textContent !== next) el.textContent = next;
     });
@@ -435,11 +757,11 @@ function applyRange(current) {
     const items = entryList.children;
     for (let i = from; i <= to; i++) {
         const li = items[i];
-        if (!li || !li.dataset.name) continue; // 폴더는 선택 대상이 아니다
-        const name = li.dataset.name;
+        if (!li || !li.dataset.key) continue; // 폴더는 선택 대상이 아니다
+        const name = li.dataset.key;
         const want = i >= lo && i <= hi ? d.state : d.baseline.has(name);
-        if (want) selectedNames.add(name);
-        else selectedNames.delete(name);
+        if (want) selectedKeys.add(name);
+        else selectedKeys.delete(name);
         applySelectedState(li, name);
     }
     d.lo = lo;
@@ -486,11 +808,11 @@ function rangeTick() {
 }
 
 function startRangeDrag(li, point) {
-    const name = li.dataset.name;
+    const name = li.dataset.key;
     rangeDrag = {
         anchor: liIndex(li),
-        state: !selectedNames.has(name),
-        baseline: new Set(selectedNames),
+        state: !selectedKeys.has(name),
+        baseline: new Set(selectedKeys),
         lo: -1, hi: -1, current: -1,
         x: point.x, y: point.y, raf: 0, li,
     };
@@ -522,7 +844,7 @@ entryList.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
     lpStart = { x: t.clientX, y: t.clientY };
     const li = row.closest("li");
-    const ranged = selectMode && li && li.dataset.name; // 선택 모드의 파일 행
+    const ranged = selectMode && li && li.dataset.key; // 선택 모드의 파일 행
     lpTimer = setTimeout(() => {
         lpTimer = null;
         lpFired = true; // 손을 뗄 때 따라오는 click을 막는다
@@ -617,7 +939,7 @@ const listSelectBtn = document.getElementById("list-select");
 const mainBar = document.getElementById("main-bar");
 
 let selectMode = false;
-const selectedNames = new Set();
+const selectedKeys = new Set();
 
 function createCheck() {
     const box = document.createElement("span");
@@ -627,7 +949,7 @@ function createCheck() {
 }
 
 function applySelectedState(li, name) {
-    const on = selectedNames.has(name);
+    const on = selectedKeys.has(name);
     li.classList.toggle("is-selected", on);
     const row = li.querySelector(".entry");
     if (row) row.setAttribute("aria-checked", String(on));
@@ -639,7 +961,7 @@ function fileEntries() {
 
 function updateSelectUi() {
     const total = fileEntries().length;
-    const n = selectedNames.size;
+    const n = selectedKeys.size;
     selectCount.textContent = `${n}개 선택됨`;
     selectAllBtn.textContent = total > 0 && n === total ? "전체 해제" : "전체 선택";
     selectAllBtn.disabled = total === 0;
@@ -648,8 +970,8 @@ function updateSelectUi() {
 }
 
 function toggleSelected(name, li) {
-    if (selectedNames.has(name)) selectedNames.delete(name);
-    else selectedNames.add(name);
+    if (selectedKeys.has(name)) selectedKeys.delete(name);
+    else selectedKeys.add(name);
     applySelectedState(li, name);
     updateSelectUi();
 }
@@ -657,7 +979,7 @@ function toggleSelected(name, li) {
 function setSelectMode(on) {
     if (selectMode === on) return;
     selectMode = on;
-    selectedNames.clear();
+    selectedKeys.clear();
     document.documentElement.classList.toggle("select-mode", on);
     endRangeDrag();
     syncRowLinks();
@@ -665,7 +987,7 @@ function setSelectMode(on) {
     actionBar.hidden = !on;
     mainBar.hidden = on;
     closeListMenu();
-    entryList.querySelectorAll("li[data-name]").forEach((li) => applySelectedState(li, li.dataset.name));
+    entryList.querySelectorAll("li[data-key]").forEach((li) => applySelectedState(li, li.dataset.key));
     entryList.classList.toggle("is-selecting", on);
     updateSelectUi();
     scheduleFit();
@@ -689,10 +1011,10 @@ listSelectBtn.addEventListener("click", () => setSelectMode(true));
 selectCancelBtn.addEventListener("click", () => setSelectMode(false));
 selectAllBtn.addEventListener("click", () => {
     const files = fileEntries();
-    const all = files.length > 0 && selectedNames.size === files.length;
-    selectedNames.clear();
-    if (!all) files.forEach((f) => selectedNames.add(f.name));
-    entryList.querySelectorAll("li[data-name]").forEach((li) => applySelectedState(li, li.dataset.name));
+    const all = files.length > 0 && selectedKeys.size === files.length;
+    selectedKeys.clear();
+    if (!all) files.forEach((f) => selectedKeys.add(entryPath(f)));
+    entryList.querySelectorAll("li[data-key]").forEach((li) => applySelectedState(li, li.dataset.key));
     updateSelectUi();
 });
 
@@ -718,10 +1040,10 @@ async function downloadFiles(items) {
 
 let downloading = false;
 actionDownload.addEventListener("click", async () => {
-    if (downloading || selectedNames.size === 0) return;
+    if (downloading || selectedKeys.size === 0) return;
     const items = fileEntries()
-        .filter((f) => selectedNames.has(f.name))
-        .map((f) => ({ name: f.name, path: itemPathOf(f.name) }));
+        .filter((f) => selectedKeys.has(entryPath(f)))
+        .map((f) => ({ name: f.name, path: entryPath(f) }));
     downloading = true;
     // 다운로드를 시작하면 원래 목록 화면으로 돌아간다. 전송은 items 복사본으로 계속 진행한다.
     setSelectMode(false);
@@ -733,43 +1055,52 @@ actionDownload.addEventListener("click", async () => {
 });
 
 function renderEntries(entries) {
+    // 목록을 갈아끼워도 검색창 포커스(와 IME 조합)는 그대로 둔다.
+    const keepSearchFocus = document.activeElement === searchInput;
+    renderEntriesInner(entries);
+    if (keepSearchFocus && document.activeElement !== searchInput) searchInput.focus({ preventScroll: true });
+}
+
+function renderEntriesInner(entries) {
     entryList.innerHTML = "";
     entryList.classList.toggle("is-selecting", selectMode);
     for (const entry of entries) {
-        const itemPath = currentPath ? `${currentPath}/${entry.name}` : entry.name;
+        const itemPath = entryPath(entry);
         const li = document.createElement("li");
         const icon = createIcon(entry);
         if (entry.is_dir) {
             const btn = document.createElement("button");
             btn.className = "entry is-dir";
-            btn.title = entry.name;
+            btn.title = currentQuery ? itemPath : entry.name;
             btn.type = "button";
             btn.addEventListener("click", () => {
                 if (selectMode) return; // 선택 모드에서는 폴더 이동 대신 아무 동작도 하지 않는다.
-                loadEntries(itemPath);
+                navigateTo(itemPath); // 검색 결과의 폴더도 검색어를 비우고 해당 폴더로 이동한다.
             });
             btn.append(icon, buildInfo(entry));
             li.append(btn);
         } else {
             const open = document.createElement("a");
             open.className = "entry is-file";
-            open.title = entry.name;
-            open.href = fileUrl(entry.name, true);
+            open.title = currentQuery ? itemPath : entry.name;
+            open.href = fileUrl(entry, true);
             // 같은 탭의 뷰어로 연다. 수정키/가운데 클릭은 브라우저 기본 동작에 맡긴다.
             open.addEventListener("click", (e) => {
                 if (selectMode) {
                     e.preventDefault();
-                    toggleSelected(entry.name, li);
+                    toggleSelected(itemPath, li);
                     return;
                 }
                 if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                openViewer(entry.name, true);
+                // 검색 결과의 파일은 뷰어 대신 파일이 들어 있는 폴더로 이동해 위치를 보여준다.
+                if (currentQuery) revealInFolder(itemPath);
+                else openViewer(itemPath, true);
             });
             open.append(createCheck(), icon, buildInfo(entry));
             li.append(open);
-            li.dataset.name = entry.name;
-            applySelectedState(li, entry.name);
+            li.dataset.key = itemPath;
+            applySelectedState(li, itemPath);
         }
         entryList.append(li);
     }
@@ -875,12 +1206,8 @@ function slideDuration() {
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
 }
 
-function itemPathOf(name) {
-    return currentPath ? `${currentPath}/${name}` : name;
-}
-
-function fileUrl(name, inline) {
-    return `/api/files?path=${encodeURIComponent(itemPathOf(name))}${inline ? "&inline=true" : ""}`;
+function fileUrl(entry, inline) {
+    return `/api/files?path=${encodeURIComponent(entryPath(entry))}${inline ? "&inline=true" : ""}`;
 }
 
 // ---------- 페이지 계산 (가로 보기: 2장씩 보기 포함) ----------
@@ -932,7 +1259,7 @@ function renderFallback(slide, entry, message = "이 파일은 미리보기가 �
     msg.textContent = message;
     const dl = document.createElement("a");
     dl.className = "slide-download";
-    dl.href = fileUrl(entry.name, false);
+    dl.href = fileUrl(entry, false);
     dl.download = entry.name;
     dl.innerHTML = DOWNLOAD_SVG + "<span>다운로드</span>";
     slide.append(msg, dl);
@@ -943,7 +1270,7 @@ function makeImage(entry, onError) {
     img.alt = entry.name;
     img.draggable = false;
     img.addEventListener("error", onError);
-    img.src = fileUrl(entry.name, true);
+    img.src = fileUrl(entry, true);
     return img;
 }
 
@@ -972,7 +1299,7 @@ function createVerticalSlide() {
             page.classList.add("loaded", "is-error");
             page.textContent = `${entry.name} 파일을 불러오지 못했습니다.`;
         });
-        img.src = fileUrl(entry.name, true);
+        img.src = fileUrl(entry, true);
         page.append(img);
         slide.append(page);
     });
@@ -1015,7 +1342,7 @@ function loadTextSlide(slide, entry) {
     slide._abort = ctrl; // disposeSlide()가 슬라이드 전환/닫기 때 중단한다.
     (async () => {
         try {
-            const res = await fetch(fileUrl(entry.name, true), { signal: ctrl.signal });
+            const res = await fetch(fileUrl(entry, true), { signal: ctrl.signal });
             if (!res.ok) throw new Error(String(res.status));
             // 목록 이후 파일이 커졌을 수 있으므로 응답 헤더로 한 번 더 확인한다.
             const len = Number(res.headers.get("Content-Length"));
@@ -1074,7 +1401,7 @@ function createSlide(entry, index) {
         el.preload = "metadata";
         el.addEventListener("error", fail);
     }
-    el.src = fileUrl(entry.name, true);
+    el.src = fileUrl(entry, true);
     slide.append(el);
     return slide;
 }
@@ -1093,7 +1420,9 @@ function disposeSlide(slide) {
 function syncLocation() {
     const name = viewerItems[viewerIndex].name;
     // 슬라이드 이동은 히스토리를 쌓지 않는다. 뒤로가기 한 번이면 뷰어가 닫힌다.
-    history.replaceState({ ...history.state, path: currentPath, file: name }, "", urlForPath(currentPath, name));
+    const file = entryPath(viewerItems[viewerIndex]);
+    history.replaceState({ ...history.state, path: currentPath, q: currentQuery, file }, "",
+        urlForPath(currentPath, file, currentQuery));
 }
 
 function updateViewerInfo() {
@@ -1117,7 +1446,7 @@ function updateViewerInfo() {
             : `${i + 1} / ${viewerItems.length}`;
     }
     const cur = viewerItems[i];
-    viewerDownload.href = fileUrl(cur.name, false);
+    viewerDownload.href = fileUrl(cur, false);
     viewerDownload.download = cur.name;
     // 왼쪽 버튼/오른쪽 버튼이 가리키는 논리 방향은 RTL이면 서로 바뀐다.
     const leftLogical = logicalFor("left");
@@ -1192,9 +1521,11 @@ function showSlide(index, dir) {
 }
 
 // push: true면 히스토리에 뷰어 항목을 추가한다(뒤로가기로 닫힘).
-function openViewer(name, push) {
+// key: 루트 기준 상대 경로(entry.path). 예전 주소(이름만 있는 file=)는 이름으로 한 번 더 찾는다.
+function openViewer(key, push) {
     const items = currentEntries.filter((e) => !e.is_dir);
-    const index = items.findIndex((e) => e.name === name);
+    let index = items.findIndex((e) => entryPath(e) === key);
+    if (index === -1) index = items.findIndex((e) => e.name === key);
     if (index === -1) return false;
     viewerItems = items;
     const wasOpen = isViewerOpen();
@@ -1207,7 +1538,9 @@ function openViewer(name, push) {
     document.documentElement.classList.add("viewer-open");
     showSlide(index, 0);
     if (push && !wasOpen) {
-        history.pushState({ path: currentPath, file: name, pushed: true }, "", urlForPath(currentPath, name));
+        const file = entryPath(items[index]);
+        history.pushState({ path: currentPath, q: currentQuery, file, pushed: true }, "",
+            urlForPath(currentPath, file, currentQuery));
     }
     viewerClose.focus({ preventScroll: true });
     return true;
@@ -1237,7 +1570,7 @@ function requestCloseViewer() {
         history.back();
     } else {
         hideViewer();
-        history.replaceState({ path: currentPath }, "", urlForPath(currentPath));
+        history.replaceState({ path: currentPath, q: currentQuery }, "", urlForPath(currentPath, "", currentQuery));
     }
 }
 
@@ -1421,8 +1754,9 @@ viewerStage.addEventListener("click", (e) => {
 
 const initialPath = pathFromUrl();
 const initialFile = fileFromUrl();
-history.replaceState({ path: initialPath, file: initialFile }, "", location.href);
+const initialQuery = queryFromUrl();
+history.replaceState({ path: initialPath, q: initialQuery, file: initialFile }, "", location.href);
 currentPath = null;
-loadEntries(initialPath, false).then(() => {
+loadEntries(initialPath, false, initialQuery).then(() => {
     if (initialFile && currentPath === initialPath) openViewer(initialFile, false);
 });
