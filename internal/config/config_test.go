@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"mygo/internal/config"
+	"github.com/kkssss123/mygo/internal/config"
 )
 
 func TestLoad(t *testing.T) {

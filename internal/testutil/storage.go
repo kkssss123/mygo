@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 type ErrFS struct {

@@ -14,8 +14,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"mygo/internal/storage"
-	"mygo/internal/testutil"
+	"github.com/kkssss123/mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/testutil"
 )
 
 func TestGetAllEntries(t *testing.T) {

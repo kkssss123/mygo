@@ -18,9 +18,9 @@ import (
 
 	"github.com/mdp/qrterminal/v4"
 
-	"mygo/internal/config"
-	"mygo/internal/server"
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/config"
+	"github.com/kkssss123/mygo/internal/server"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 func main() {

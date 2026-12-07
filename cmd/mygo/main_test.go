@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"mygo/internal/config"
+	"github.com/kkssss123/mygo/internal/config"
 )
 
 func TestResolveAccessURLs(t *testing.T) {

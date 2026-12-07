@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"mygo/internal/server"
-	"mygo/internal/storage"
-	"mygo/internal/testutil"
+	"github.com/kkssss123/mygo/internal/server"
+	"github.com/kkssss123/mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/testutil"
 )
 
 func TestReadEntries(t *testing.T) {

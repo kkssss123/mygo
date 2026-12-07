@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 //go:embed static/*
