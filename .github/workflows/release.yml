@@ -17,6 +17,8 @@ jobs:
 
       - name: Set up Go
         uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
       - name: Run tests
         run: go test -race ./...
@@ -50,12 +52,12 @@ jobs:
           if [ -z "$DISCORD_WEBHOOK" ]; then exit 0; fi
 
           if [ "${{ job.status }}" = "success" ]; then
-          MSG="✅ **[MYGO ${GITHUB_REF_NAME}] Release succeeded**\nhttps://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
+            MSG="✅ **[MyGo ${GITHUB_REF_NAME}] Release succeeded**\nhttps://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
           else
-          MSG="❌ **[MYGO ${GITHUB_REF_NAME}] Release failed**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            MSG="❌ **[MyGo ${GITHUB_REF_NAME}] Release failed**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
 
-          curl -H "Content-Type: application/json" \
+          curl -sS -H "Content-Type: application/json" \
                -X POST \
                -d "{\"content\": \"${MSG}\"}" \
                "$DISCORD_WEBHOOK"
