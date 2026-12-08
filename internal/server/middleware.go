@@ -94,7 +94,10 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 			if len(*pathsPtr) != 0 {
 				attrs = append(attrs, "paths", *pathsPtr)
 			}
-			if level >= slog.LevelWarn && *errPtr != nil {
+			if *errPtr != nil {
+				if level < slog.LevelWarn {
+					level = slog.LevelWarn
+				}
 				attrs = append(attrs, "error", (*errPtr).Error())
 			}
 

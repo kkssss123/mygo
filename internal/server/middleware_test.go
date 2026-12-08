@@ -170,6 +170,34 @@ func TestLoggingMiddleware(t *testing.T) {
 			t.Errorf("last path entry = %v, want %q", gotPaths[maxLoggedPaths], "...(+3 more)")
 		}
 	})
+
+	t.Run("logs at WARN level with error field when error occurs after 200 OK", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial"))
+			setRequestError(r, errors.New("write tcp: i/o timeout"))
+		})
+
+		handler := loggingMiddleware(logger)(next)
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/download-zip", nil)
+		handler.ServeHTTP(w, r)
+
+		var entry map[string]any
+		if err := json.Unmarshal(fileBuf.Bytes(), &entry); err != nil {
+			t.Fatalf("failed to unmarshal JSON log: %v", err)
+		}
+		if entry["status"] != float64(http.StatusOK) {
+			t.Errorf("status = %v, want 200", entry["status"])
+		}
+		if entry["level"] != "WARN" || entry["error"] != "write tcp: i/o timeout" {
+			t.Errorf("unexpected JSON fields: %+v", entry)
+		}
+	})
 }
 
 func TestRecoveryMiddleware(t *testing.T) {
