@@ -1,6 +1,8 @@
 package storage_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -416,6 +418,15 @@ func TestPathTraversals(t *testing.T) {
 		}
 		rc.Close()
 	})
+
+	t.Run("block external symlink via WriteZip", func(t *testing.T) {
+		for _, name := range []string{"escape_abs_file", "escape_dir"} {
+			var buf bytes.Buffer
+			if err := st.WriteZip(t.Context(), []string{name}, &buf, nil); err == nil {
+				t.Errorf("WriteZip(%q) succeeded, want error blocking symlink escape", name)
+			}
+		}
+	})
 }
 
 func TestPermissionDenied(t *testing.T) {
@@ -427,4 +438,247 @@ func TestPermissionDenied(t *testing.T) {
 	if _, err := st.GetAllEntries("dir", storage.SortOptions{}); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("GetAllEntries() error = %v, want fs.ErrPermission", err)
 	}
+}
+
+func TestWriteZip(t *testing.T) {
+	mapFS := fstest.MapFS{
+		"README.md":             {Data: []byte("# MyGo")},
+		"Docs/paper.pdf":        {Data: []byte("%PDF-1.7")},
+		"Docs/archive/note.txt": {Data: []byte("nested note")},
+		"sub1/report.txt":       {Data: []byte("report from sub1")},
+		"sub2/report.txt":       {Data: []byte("report from sub2")},
+		"sub1/dup":              {Mode: fs.ModeDir},
+		"sub1/dup/a.txt":        {Data: []byte("dir1 file")},
+		"sub2/dup":              {Mode: fs.ModeDir},
+		"sub2/dup/b.txt":        {Data: []byte("dir2 file")},
+		"emptyDir":              {Mode: fs.ModeDir},
+		".gitignore":            {Data: []byte("*.log")},
+		"v1.2.0/a.txt":          {Data: []byte("release")},
+	}
+	st := storage.New(mapFS)
+
+	readZipEntries := func(t *testing.T, data []byte) map[string]struct {
+		content string
+		method  uint16
+	} {
+		t.Helper()
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("zip.NewReader() failed: %v", err)
+		}
+		got := make(map[string]struct {
+			content string
+			method  uint16
+		}, len(zr.File))
+		for _, f := range zr.File {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatalf("open zip entry %q: %v", f.Name, err)
+			}
+			b, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatalf("read zip entry %q: %v", f.Name, err)
+			}
+			got[f.Name] = struct {
+				content string
+				method  uint16
+			}{
+				content: string(b),
+				method:  f.Method,
+			}
+		}
+		return got
+	}
+
+	t.Run("single file uses Deflate for text", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := st.WriteZip(t.Context(), []string{"/README.md/"}, &buf, nil); err != nil {
+			t.Fatalf("WriteZip() unexpected error: %v", err)
+		}
+
+		entries := readZipEntries(t, buf.Bytes())
+		if len(entries) != 1 {
+			t.Fatalf("len(entries) = %d, want 1", len(entries))
+		}
+		got, ok := entries["README.md"]
+		if !ok {
+			t.Fatalf("missing entry README.md in %+v", entries)
+		}
+		if got.content != "# MyGo" {
+			t.Errorf("content = %q, want %q", got.content, "# MyGo")
+		}
+		if got.method != zip.Deflate {
+			t.Errorf("method = %d, want zip.Deflate (%d)", got.method, zip.Deflate)
+		}
+	})
+
+	t.Run("nested directory preserves hierarchy and chooses Store for pre-compressed files", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := st.WriteZip(t.Context(), []string{"Docs"}, &buf, nil); err != nil {
+			t.Fatalf("WriteZip() unexpected error: %v", err)
+		}
+
+		entries := readZipEntries(t, buf.Bytes())
+		wantEntries := map[string]struct {
+			content string
+			method  uint16
+		}{
+			"Docs/":                 {content: "", method: zip.Store},
+			"Docs/paper.pdf":        {content: "%PDF-1.7", method: zip.Store},
+			"Docs/archive/":         {content: "", method: zip.Store},
+			"Docs/archive/note.txt": {content: "nested note", method: zip.Deflate},
+		}
+
+		if len(entries) != len(wantEntries) {
+			t.Fatalf("len(entries) = %d, want %d (%+v)", len(entries), len(wantEntries), entries)
+		}
+		for name, want := range wantEntries {
+			got, ok := entries[name]
+			if !ok {
+				t.Errorf("missing entry %q", name)
+				continue
+			}
+			if got.content != want.content || got.method != want.method {
+				t.Errorf("entry %q = %+v, want %+v", name, got, want)
+			}
+		}
+	})
+
+	t.Run("preserves empty directory entry", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := st.WriteZip(t.Context(), []string{"emptyDir"}, &buf, nil); err != nil {
+			t.Fatalf("WriteZip() unexpected error: %v", err)
+		}
+
+		entries := readZipEntries(t, buf.Bytes())
+		if _, ok := entries["emptyDir/"]; !ok {
+			t.Errorf("missing emptyDir/ entry in %+v", entries)
+		}
+	})
+
+	t.Run("deduplicates colliding file and directory basenames across paths", func(t *testing.T) {
+		var buf bytes.Buffer
+		paths := []string{"sub1/report.txt", "sub2/report.txt", "sub1/dup", "sub2/dup"}
+		if err := st.WriteZip(t.Context(), paths, &buf, nil); err != nil {
+			t.Fatalf("WriteZip() unexpected error: %v", err)
+		}
+
+		entries := readZipEntries(t, buf.Bytes())
+		wantContents := map[string]string{
+			"report.txt":     "report from sub1",
+			"report (1).txt": "report from sub2",
+			"dup/":           "",
+			"dup/a.txt":      "dir1 file",
+			"dup (1)/":       "",
+			"dup (1)/b.txt":  "dir2 file",
+		}
+
+		if len(entries) != len(wantContents) {
+			t.Fatalf("len(entries) = %d, want %d (%+v)", len(entries), len(wantContents), entries)
+		}
+		for name, wantBody := range wantContents {
+			got, ok := entries[name]
+			if !ok {
+				t.Errorf("missing entry %q", name)
+				continue
+			}
+			if got.content != wantBody {
+				t.Errorf("entry %q content = %q, want %q", name, got.content, wantBody)
+			}
+		}
+	})
+
+	t.Run("validation and error cases", func(t *testing.T) {
+		invalidCases := []struct {
+			name    string
+			paths   []string
+			wantErr error
+		}{
+			{
+				name:    "empty paths slice",
+				paths:   nil,
+				wantErr: fs.ErrInvalid,
+			},
+			{
+				name:    "root directory rejected",
+				paths:   []string{"."},
+				wantErr: fs.ErrInvalid,
+			},
+			{
+				name:    "missing path rejected before writing",
+				paths:   []string{"README.md", "does-not-exist.txt"},
+				wantErr: fs.ErrNotExist,
+			},
+		}
+
+		for _, tc := range invalidCases {
+			t.Run(tc.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				err := st.WriteZip(t.Context(), tc.paths, &buf, nil)
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("WriteZip(%v) error = %v, want %v", tc.paths, err, tc.wantErr)
+				}
+				if buf.Len() != 0 {
+					t.Errorf("expected 0 bytes written on pre-validation error, got %d", buf.Len())
+				}
+			})
+		}
+	})
+
+	t.Run("stops immediately when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		var buf bytes.Buffer
+		err := st.WriteZip(ctx, []string{"Docs"}, &buf, nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("WriteZip() with canceled ctx error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("resolves archive filename via onReady callback", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			paths []string
+			want  string
+		}{
+			{
+				name:  "single file strips extension",
+				paths: []string{"README.md"},
+				want:  "README.zip",
+			},
+			{
+				name:  "dotfile keeps full name",
+				paths: []string{".gitignore"},
+				want:  ".gitignore.zip",
+			},
+			{
+				name:  "directory with dots keeps full name",
+				paths: []string{"v1.2.0"},
+				want:  "v1.2.0.zip",
+			},
+			{
+				name:  "multiple items use MyGo.zip",
+				paths: []string{"README.md", "Docs"},
+				want:  "MyGo.zip",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				var gotName string
+				err := st.WriteZip(t.Context(), tc.paths, &buf, func(filename string) {
+					gotName = filename
+				})
+				if err != nil {
+					t.Fatalf("WriteZip() unexpected error: %v", err)
+				}
+				if gotName != tc.want {
+					t.Errorf("onReady filename = %q, want %q", gotName, tc.want)
+				}
+			})
+		}
+	})
 }

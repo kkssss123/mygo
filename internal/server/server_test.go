@@ -1,9 +1,12 @@
 package server_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -12,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -408,6 +412,169 @@ func TestStaticServing(t *testing.T) {
 		}
 		if w.Body.String() == devHTML {
 			t.Errorf("expected embedded asset, but got disk dev content")
+		}
+	})
+}
+
+func TestDownloadZip(t *testing.T) {
+	baseTime := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
+	st, fixtures := testutil.SetupTestStorage(t, baseTime)
+
+	srv := server.New(st, nil, false)
+	handler := srv.Handler()
+
+	newZipReq := func(paths ...string) *http.Request {
+		form := url.Values{}
+		for _, p := range paths {
+			form.Add("paths", p)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/download-zip", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		return r
+	}
+
+	t.Run("downloads single file as <stem>.zip", func(t *testing.T) {
+		r := newZipReq("README.md")
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want %d (body: %s)", w.Code, http.StatusOK, w.Body.String())
+		}
+		if gotType := w.Header().Get("Content-Type"); gotType != "application/zip" {
+			t.Errorf("Content-Type = %q, want %q", gotType, "application/zip")
+		}
+
+		mediatype, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+		if err != nil {
+			t.Fatalf("invalid Content-Disposition header: %v", err)
+		}
+		if mediatype != "attachment" || params["filename"] != "README.zip" {
+			t.Errorf("Content-Disposition = %q, want attachment with filename README.zip", w.Header().Get("Content-Disposition"))
+		}
+
+		zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+		if err != nil {
+			t.Fatalf("zip.NewReader() failed: %v", err)
+		}
+		if len(zr.File) != 1 || zr.File[0].Name != "README.md" {
+			t.Fatalf("unexpected zip entries: %+v", zr.File)
+		}
+
+		rc, err := zr.File[0].Open()
+		if err != nil {
+			t.Fatalf("open zip entry: %v", err)
+		}
+		gotBytes, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read zip entry: %v", err)
+		}
+		if string(gotBytes) != fixtures["README.md"].Content {
+			t.Errorf("zip content = %q, want %q", string(gotBytes), fixtures["README.md"].Content)
+		}
+	})
+
+	t.Run("downloads single directory as <dirname>.zip", func(t *testing.T) {
+		r := newZipReq("/Docs/")
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want %d", w.Code, http.StatusOK)
+		}
+
+		_, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+		if err != nil {
+			t.Fatalf("invalid Content-Disposition: %v", err)
+		}
+		if params["filename"] != "Docs.zip" {
+			t.Errorf("filename = %q, want %q", params["filename"], "Docs.zip")
+		}
+	})
+
+	t.Run("downloads multiple paths as MyGo.zip", func(t *testing.T) {
+		r := newZipReq("README.md", "Docs/paper.pdf")
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("code = %d, want %d", w.Code, http.StatusOK)
+		}
+
+		_, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+		if err != nil {
+			t.Fatalf("invalid Content-Disposition: %v", err)
+		}
+		if params["filename"] != "MyGo.zip" {
+			t.Errorf("filename = %q, want %q", params["filename"], "MyGo.zip")
+		}
+
+		zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+		if err != nil {
+			t.Fatalf("zip.NewReader() failed: %v", err)
+		}
+		if len(zr.File) != 2 {
+			t.Errorf("len(zr.File) = %d, want 2", len(zr.File))
+		}
+	})
+
+	t.Run("validation and storage errors before streaming", func(t *testing.T) {
+		errorCases := []struct {
+			name     string
+			paths    []string
+			wantCode int
+		}{
+			{
+				name:     "empty paths returns 400",
+				paths:    nil,
+				wantCode: http.StatusBadRequest,
+			},
+			{
+				name:     "root path returns 400",
+				paths:    []string{"/"},
+				wantCode: http.StatusBadRequest,
+			},
+			{
+				name:     "path escape returns 400",
+				paths:    []string{"Docs/../../secret.txt"},
+				wantCode: http.StatusBadRequest,
+			},
+			{
+				name:     "missing file returns 404",
+				paths:    []string{"Docs/missing.txt"},
+				wantCode: http.StatusNotFound,
+			},
+		}
+
+		for _, tc := range errorCases {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newZipReq(tc.paths...)
+				w := httptest.NewRecorder()
+
+				handler.ServeHTTP(w, r)
+
+				if w.Code != tc.wantCode {
+					t.Errorf("POST /api/download-zip (%v) code = %d, want %d", tc.paths, w.Code, tc.wantCode)
+				}
+				if gotType := w.Header().Get("Content-Type"); gotType == "application/zip" {
+					t.Errorf("expected non-zip error response, got Content-Type application/zip")
+				}
+			})
+		}
+	})
+
+	t.Run("rejects form body larger than 1MB", func(t *testing.T) {
+		r := newZipReq(strings.Repeat("a", 1<<20))
+		w := httptest.NewRecorder()
+
+		handler.ServeHTTP(w, r)
+
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("code = %d, want %d", w.Code, http.StatusBadRequest)
 		}
 	})
 }
