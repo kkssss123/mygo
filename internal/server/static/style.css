@@ -472,7 +472,8 @@ html.select-mode .sort-bar { display: none; }
   border: 2px solid var(--muted);
   border-radius: 7px;
 }
-.is-selecting .is-dir { opacity: 0.4; cursor: default; }
+/* 선택 모드: 폴더도 선택 대상. 이동하지 않으므로 오른쪽 화살표는 숨긴다. */
+.is-selecting .is-dir::after { display: none; }
 .is-selected .check {
   background: var(--accent);
   border-color: var(--accent);

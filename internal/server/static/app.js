@@ -757,7 +757,7 @@ function applyRange(current) {
     const items = entryList.children;
     for (let i = from; i <= to; i++) {
         const li = items[i];
-        if (!li || !li.dataset.key) continue; // 폴더는 선택 대상이 아니다
+        if (!li || !li.dataset.key) continue;
         const name = li.dataset.key;
         const want = i >= lo && i <= hi ? d.state : d.baseline.has(name);
         if (want) selectedKeys.add(name);
@@ -905,7 +905,12 @@ entryList.addEventListener("dragstart", blockNativeGesture);
 
 // 선택 모드에서는 파일 행의 href를 떼어 브라우저가 링크 드래그 UI를 띄우지 못하게 한다.
 function setRowLink(row, enabled) {
-    if (!row.classList.contains("is-file")) return;
+    if (row.classList.contains("is-dir")) {
+        // 폴더 행(button)은 링크가 없으므로 선택 모드 동안 체크박스 역할만 알린다.
+        if (enabled) row.removeAttribute("role");
+        else row.setAttribute("role", "checkbox");
+        return;
+    }
     if (enabled) {
         if (row.dataset.href) {
             row.setAttribute("href", row.dataset.href);
@@ -923,7 +928,7 @@ function setRowLink(row, enabled) {
 }
 
 function syncRowLinks() {
-    entryList.querySelectorAll(".entry.is-file").forEach((row) => setRowLink(row, !selectMode));
+    entryList.querySelectorAll(".entry.is-file, .entry.is-dir").forEach((row) => setRowLink(row, !selectMode));
 }
 
 // ---------- 파일 선택 모드 ----------
@@ -955,12 +960,12 @@ function applySelectedState(li, name) {
     if (row) row.setAttribute("aria-checked", String(on));
 }
 
-function fileEntries() {
-    return currentEntries.filter((e) => !e.is_dir);
+// 선택 가능한 항목: 파일과 폴더 모두
+function selectableEntries() {
+    return currentEntries;
 }
-
 function updateSelectUi() {
-    const total = fileEntries().length;
+    const total = selectableEntries().length;
     const n = selectedKeys.size;
     selectCount.textContent = `${n}개 선택됨`;
     selectAllBtn.textContent = total > 0 && n === total ? "전체 해제" : "전체 선택";
@@ -1010,16 +1015,16 @@ document.addEventListener("click", (e) => {
 listSelectBtn.addEventListener("click", () => setSelectMode(true));
 selectCancelBtn.addEventListener("click", () => setSelectMode(false));
 selectAllBtn.addEventListener("click", () => {
-    const files = fileEntries();
-    const all = files.length > 0 && selectedKeys.size === files.length;
+    const items = selectableEntries();
+    const all = items.length > 0 && selectedKeys.size === items.length;
     selectedKeys.clear();
-    if (!all) files.forEach((f) => selectedKeys.add(entryPath(f)));
+    if (!all) items.forEach((f) => selectedKeys.add(entryPath(f)));
     entryList.querySelectorAll("li[data-key]").forEach((li) => applySelectedState(li, li.dataset.key));
     updateSelectUi();
 });
 
-// 다운로드 호출을 이 두 함수로 분리했다.
-// 백엔드에 멀티 ZIP API가 생기면 downloadFiles만 해당 API 호출로 교체하면 된다.
+// ---------- 다운로드 ----------
+// 파일 1개: GET /api/files 로 그대로 받는다.
 function downloadFile(path, name) {
     const a = document.createElement("a");
     a.href = `/api/files?path=${encodeURIComponent(path)}`;
@@ -1030,28 +1035,42 @@ function downloadFile(path, name) {
     a.remove();
 }
 
-async function downloadFiles(items) {
-    for (let i = 0; i < items.length; i++) {
-        downloadFile(items[i].path, items[i].name);
-        // 브라우저가 연속 다운로드를 막지 않도록 간격을 둔다.
-        if (i < items.length - 1) await new Promise((r) => setTimeout(r, 600));
+// 그 외(2개 이상, 또는 폴더 포함): POST /api/download-zip 으로 서버가 ZIP을 스트리밍한다.
+// fetch + Blob은 쓰지 않는다. 대용량 ZIP을 메모리에 모으게 되고(OOM), await 뒤에는
+// 모바일 브라우저가 사용자 동작으로 보지 않아 다운로드를 막는다. 네이티브 폼 전송은
+// 브라우저가 응답을 바로 다운로드 관리자로 넘긴다.
+function downloadZip(paths) {
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = "/api/download-zip";
+    form.style.display = "none";
+    for (const p of paths) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "paths";
+        input.value = p;
+        form.append(input);
     }
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
 }
 
-let downloading = false;
-actionDownload.addEventListener("click", async () => {
-    if (downloading || selectedKeys.size === 0) return;
-    const items = fileEntries()
-        .filter((f) => selectedKeys.has(entryPath(f)))
-        .map((f) => ({ name: f.name, path: entryPath(f) }));
-    downloading = true;
-    // 다운로드를 시작하면 원래 목록 화면으로 돌아간다. 전송은 items 복사본으로 계속 진행한다.
+// 클릭 핸들러 안에서 동기적으로 호출해야 한다(사용자 동작 유지).
+function downloadFiles(items) {
+    if (items.length === 0) return;
+    if (items.length === 1 && !items[0].is_dir) downloadFile(items[0].path, items[0].name);
+    else downloadZip(items.map((it) => it.path));
+}
+
+actionDownload.addEventListener("click", () => {
+    if (selectedKeys.size === 0) return;
+    // 화면 순서대로 선택 항목을 모은 뒤 선택 모드를 끝낸다.
+    const items = selectableEntries()
+        .filter((e) => selectedKeys.has(entryPath(e)))
+        .map((e) => ({ name: e.name, path: entryPath(e), is_dir: e.is_dir }));
+    downloadFiles(items);
     setSelectMode(false);
-    try {
-        await downloadFiles(items);
-    } finally {
-        downloading = false;
-    }
 });
 
 function renderEntries(entries) {
@@ -1074,11 +1093,17 @@ function renderEntriesInner(entries) {
             btn.title = currentQuery ? itemPath : entry.name;
             btn.type = "button";
             btn.addEventListener("click", () => {
-                if (selectMode) return; // 선택 모드에서는 폴더 이동 대신 아무 동작도 하지 않는다.
+                // 선택 모드에서는 하위 폴더로 이동하지 않고 선택을 토글한다.
+                if (selectMode) {
+                    toggleSelected(itemPath, li);
+                    return;
+                }
                 navigateTo(itemPath); // 검색 결과의 폴더도 검색어를 비우고 해당 폴더로 이동한다.
             });
-            btn.append(icon, buildInfo(entry));
+            btn.append(createCheck(), icon, buildInfo(entry));
             li.append(btn);
+            li.dataset.key = itemPath;
+            applySelectedState(li, itemPath);
         } else {
             const open = document.createElement("a");
             open.className = "entry is-file";
