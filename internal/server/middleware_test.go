@@ -133,6 +133,43 @@ func TestLoggingMiddleware(t *testing.T) {
 			t.Errorf("unexpected JSON fields: %+v", entry)
 		}
 	})
+
+	t.Run("logs requested paths in JSON and truncates beyond maxLoggedPaths", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+
+		paths := make([]string, maxLoggedPaths+3)
+		for i := range paths {
+			paths[i] = "file.txt"
+		}
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			setRequestPaths(r, paths)
+			w.WriteHeader(http.StatusOK)
+		})
+
+		handler := loggingMiddleware(logger)(next)
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/download-zip", nil)
+		handler.ServeHTTP(w, r)
+
+		var entry map[string]any
+		if err := json.Unmarshal(fileBuf.Bytes(), &entry); err != nil {
+			t.Fatalf("failed to unmarshal JSON log: %v", err)
+		}
+
+		gotPaths, ok := entry["paths"].([]any)
+		if !ok {
+			t.Fatalf("expected paths array in JSON log, got %T (%v)", entry["paths"], entry["paths"])
+		}
+		if len(gotPaths) != maxLoggedPaths+1 {
+			t.Fatalf("len(paths) = %d, want %d", len(gotPaths), maxLoggedPaths+1)
+		}
+		if gotPaths[maxLoggedPaths] != "...(+3 more)" {
+			t.Errorf("last path entry = %v, want %q", gotPaths[maxLoggedPaths], "...(+3 more)")
+		}
+	})
 }
 
 func TestRecoveryMiddleware(t *testing.T) {

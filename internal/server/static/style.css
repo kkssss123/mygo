@@ -171,6 +171,142 @@ main {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* ---------- 검색 (하단 고정 바) ---------- */
+:root { --search-bar-h: 61px; } /* 위아래 여백 8px*2 + 닫기 버튼 44px + 위 테두리 1px */
+.search-toggle.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.search-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--kb-offset, 0px);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px max(8px, env(safe-area-inset-right, 0px))
+           calc(8px + env(safe-area-inset-bottom, 0px))
+           max(12px, env(safe-area-inset-left, 0px));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.08);
+}
+/* 키보드가 떠 있으면 홈 인디케이터 여백은 필요 없다. */
+html.kb-open .search-bar { padding-bottom: 8px; }
+.search-field {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+/* 데스크톱 카드 폭에 맞춰 가운데 정렬 */
+@media (min-width: 769px) {
+  .search-bar {
+    padding-left: max(12px, calc((100% - 720px) / 2 + 12px));
+    padding-right: max(8px, calc((100% - 720px) / 2 + 8px));
+  }
+}
+.search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.search-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px 0 38px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 16px 미만이면 iOS가 포커스 시 화면을 확대한다 */
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-input::placeholder { color: var(--muted); }
+.search-input::-webkit-search-cancel-button,
+.search-input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.search-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.search-close .icon-clear { display: none; }
+.search-close.has-text .icon-clear { display: block; }
+.search-close.has-text .icon-collapse { display: none; }
+.search-close:active { background: var(--press); }
+@media (hover: hover) {
+  .search-close:hover { background: var(--press); color: var(--text); }
+  .search-toggle:not(.is-active):hover { background: var(--press); }
+}
+/* 바 높이만큼 목록 아래 여백을 확보해 마지막 항목이 가려지지 않게 한다. */
+html.search-open:not(.select-mode) main {
+  padding-bottom: calc(var(--search-bar-h) + 8px + env(safe-area-inset-bottom, 0px) + var(--kb-offset, 0px));
+}
+html.search-open:not(.select-mode) .toast {
+  bottom: calc(var(--search-bar-h) + 16px + env(safe-area-inset-bottom, 0px) + var(--kb-offset, 0px));
+}
+html.select-mode .search-bar { display: none; }
+.search-notice {
+  margin: 0;
+  padding: 6px 16px;
+  background: var(--press);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+/* 2단 서버 검색 진행 배지: 목록을 덮지 않는 얇은 줄 */
+.search-progress {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 16px;
+  color: var(--accent);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* 검색 결과: 이름 아래 부모 경로 */
+.sub-path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
 /* ---------- 정렬 컨트롤 ---------- */
 .sort-bar {
   display: flex;
@@ -336,7 +472,8 @@ html.select-mode .sort-bar { display: none; }
   border: 2px solid var(--muted);
   border-radius: 7px;
 }
-.is-selecting .is-dir { opacity: 0.4; cursor: default; }
+/* 선택 모드: 폴더도 선택 대상. 이동하지 않으므로 오른쪽 화살표는 숨긴다. */
+.is-selecting .is-dir::after { display: none; }
 .is-selected .check {
   background: var(--accent);
   border-color: var(--accent);
@@ -353,6 +490,12 @@ html.select-mode .sort-bar { display: none; }
   transform: rotate(45deg);
 }
 .list > li.is-selected { background: var(--press); }
+/* 검색 결과에서 이동해 온 파일: 은은하게 강조했다가 원래 배경으로 돌아온다. */
+.list > li.is-highlighted { animation: row-highlight 1.8s ease-out; }
+@keyframes row-highlight {
+  0%, 35% { background-color: color-mix(in srgb, var(--accent) 22%, transparent); }
+  100% { background-color: transparent; }
+}
 .select-count {
   flex: 1;
   min-width: 0;

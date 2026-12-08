@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"time"
 )
 
@@ -37,10 +39,26 @@ func (sr *statusRecorder) WriteHeader(statuscode int) {
 }
 
 type ctxKeyErr struct{}
+type ctxKeyPaths struct{}
+
+const maxLoggedPaths = 20
 
 func setRequestError(r *http.Request, err error) {
 	if errPtr, ok := r.Context().Value(ctxKeyErr{}).(*error); ok && errPtr != nil {
 		*errPtr = err
+	}
+}
+
+func setRequestPaths(r *http.Request, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if pathsPtr, ok := r.Context().Value(ctxKeyPaths{}).(*[]string); ok && pathsPtr != nil {
+		copied := slices.Clone(paths)
+		if len(copied) > maxLoggedPaths {
+			copied = append(copied[:maxLoggedPaths], fmt.Sprintf("...(+%d more)", len(paths)-maxLoggedPaths))
+		}
+		*pathsPtr = copied
 	}
 }
 
@@ -50,7 +68,10 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 			start := time.Now()
 			sr := newStatusRecorder(w)
 			errPtr := new(error)
-			r = r.WithContext(context.WithValue(r.Context(), ctxKeyErr{}, errPtr))
+			pathsPtr := new([]string)
+			ctx := context.WithValue(r.Context(), ctxKeyErr{}, errPtr)
+			ctx = context.WithValue(ctx, ctxKeyPaths{}, pathsPtr)
+			r = r.WithContext(ctx)
 
 			next.ServeHTTP(sr, r)
 
@@ -62,13 +83,16 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 				level = slog.LevelWarn
 			}
 
-			attrs := []any {
+			attrs := []any{
 				"method", r.Method,
 				"path", r.URL.RequestURI(),
 				"protocol", r.Proto,
 				"status", sr.status,
-				"duration_ms", float64(time.Since(start))/float64(time.Millisecond),
+				"duration_ms", float64(time.Since(start)) / float64(time.Millisecond),
 				"remote", r.RemoteAddr,
+			}
+			if len(*pathsPtr) != 0 {
+				attrs = append(attrs, "paths", *pathsPtr)
 			}
 			if level >= slog.LevelWarn && *errPtr != nil {
 				attrs = append(attrs, "error", (*errPtr).Error())

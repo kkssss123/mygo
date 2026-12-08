@@ -1,4 +1,4 @@
-module mygo
+module github.com/kkssss123/mygo
 
 go 1.26.0
 

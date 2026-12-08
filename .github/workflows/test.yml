@@ -1,8 +1,8 @@
-name: Go Test
+name: Test
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["main"]
 
@@ -29,12 +29,12 @@ jobs:
           if [ -z "$DISCORD_WEBHOOK" ]; then exit 0; fi
 
           if [ "${{ job.status }}" = "success" ]; then
-          MSG="✅ **[MYGO ${GITHUB_REF_NAME}] Test succeeded**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            MSG="✅ **[MyGo ${GITHUB_REF_NAME}] Test succeeded**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           else
-          MSG="❌ **[MYGO ${GITHUB_REF_NAME}] Test failed**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            MSG="❌ **[MyGo ${GITHUB_REF_NAME}] Test failed**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
 
-          curl -H "Content-Type: application/json" \
+          curl -sS -H "Content-Type: application/json" \
                -X POST \
                -d "{\"content\": \"${MSG}\"}" \
                "$DISCORD_WEBHOOK"

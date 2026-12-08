@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 //go:embed static/*
@@ -52,11 +52,27 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(staticFS))
 	mux.HandleFunc("GET /api/entries", s.ReadEntries)
 	mux.HandleFunc("GET /api/files", s.ServeFile)
+	mux.HandleFunc("POST /api/download-zip", s.DownloadZip)
 	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))
+}
+
+func translateError(w http.ResponseWriter, r *http.Request, err error) {
+	setRequestError(r, err)
+	switch {
+	case errors.Is(err, fs.ErrInvalid), strings.Contains(err.Error(), "path escapes from parent"):
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+	case errors.Is(err, fs.ErrPermission):
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	case errors.Is(err, fs.ErrNotExist):
+		http.Error(w, "Not Found", http.StatusNotFound)
+	default:
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}
 }
 
 func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
+	query := r.URL.Query().Get("q")
 	opts := storage.SortOptions{
 		Field: r.URL.Query().Get("sort"),
 		Order: r.URL.Query().Get("order"),
@@ -76,7 +92,15 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.storage.GetAllEntries(target, opts)
+	var (
+		entries []storage.Entry
+		err     error
+	)
+	if query != "" {
+		entries, err = s.storage.SearchEntries(r.Context(), target, query, opts)
+	} else {
+		entries, err = s.storage.GetAllEntries(target, opts)
+	}
 	if err != nil {
 		translateError(w, r, err)
 		return
@@ -120,16 +144,47 @@ func (s *Server) ServeFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, info.Name(), info.ModTime(), stream)
 }
 
-func translateError(w http.ResponseWriter, r *http.Request, err error) {
-	setRequestError(r, err)
-	switch {
-	case errors.Is(err, fs.ErrInvalid), strings.Contains(err.Error(), "path escapes from parent"):
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-	case errors.Is(err, fs.ErrPermission):
-		http.Error(w, "Forbidden", http.StatusForbidden)
-	case errors.Is(err, fs.ErrNotExist):
-		http.Error(w, "Not Found", http.StatusNotFound)
-	default:
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+type zipResponseWriter struct {
+	w           http.ResponseWriter
+	filename    string
+	wroteHeader bool
+}
+
+func (z *zipResponseWriter) Write(p []byte) (int, error) {
+	if !z.wroteHeader {
+		z.w.Header().Set("Content-Type", "application/zip")
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": z.filename})
+		if disposition == "" {
+			disposition = "attachment"
+		}
+		z.w.Header().Set("Content-Disposition", disposition)
+		z.wroteHeader = true
+	}
+	return z.w.Write(p)
+}
+
+func (s *Server) DownloadZip(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	if err := r.ParseForm(); err != nil {
+		setRequestError(r, err)
+		http.Error(w, "invalid form body", http.StatusBadRequest)
+		return
+	}
+
+	paths := r.PostForm["paths"]
+	setRequestPaths(r, paths)
+
+	zw := &zipResponseWriter{w: w}
+	onReady := func(filename string) {
+		zw.filename = filename
+	}
+
+	if err := s.storage.WriteZip(r.Context(), paths, zw, onReady); err != nil {
+		if !zw.wroteHeader {
+			translateError(w, r, err)
+			return
+		}
+		setRequestError(r, err)
 	}
 }

@@ -18,9 +18,9 @@ import (
 
 	"github.com/mdp/qrterminal/v4"
 
-	"mygo/internal/config"
-	"mygo/internal/server"
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/config"
+	"github.com/kkssss123/mygo/internal/server"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 func main() {
@@ -94,10 +94,46 @@ func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, func() e
 	return srv, root.Close, nil
 }
 
+type deadlineListener struct {
+	net.Listener
+	writeTimeout time.Duration
+}
+
+func (l *deadlineListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &deadlineConn{
+		Conn:         c,
+		writeTimeout: l.writeTimeout,
+	}, nil
+}
+
+type deadlineConn struct {
+	net.Conn
+	writeTimeout time.Duration
+}
+
+func (c *deadlineConn) Write(b []byte) (int, error) {
+	if c.writeTimeout > 0 {
+		_ = c.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+	}
+	return c.Conn.Write(b)
+}
+
 func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) error {
-	ln, err := net.Listen("tcp", srv.Addr)
+	lc := net.ListenConfig{
+		KeepAlive: 30 * time.Second,
+	}
+	rawLn, err := lc.Listen(context.Background(), "tcp", srv.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", srv.Addr, err)
+	}
+
+	ln := &deadlineListener{
+		Listener:     rawLn,
+		writeTimeout: 2 * time.Minute,
 	}
 
 	logger.Info("Server started",

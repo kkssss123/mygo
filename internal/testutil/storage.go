@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"mygo/internal/storage"
+	"github.com/kkssss123/mygo/internal/storage"
 )
 
 type ErrFS struct {
@@ -30,10 +30,11 @@ type Fixture struct {
 	ModTime time.Time
 }
 
-func (f Fixture) toEntry() storage.Entry {
+func (f Fixture) ToEntry() storage.Entry {
 	return storage.Entry{
 		IsDir:   f.IsDir,
 		Name:    f.Name,
+		Path:    f.Path,
 		Size:    f.Size,
 		ModTime: f.ModTime.UTC().Format(time.RFC3339),
 	}
@@ -41,11 +42,13 @@ func (f Fixture) toEntry() storage.Entry {
 
 func getFixtures(baseTime time.Time) map[string]Fixture {
 	fixtures := map[string]Fixture{
-		"README.md":             {IsDir: false, Content: "Temp Root", ModTime: baseTime},
-		"never-open-this":       {IsDir: false, Content: "Nothing", ModTime: baseTime.Add(1 * time.Hour)},
-		"Docs/paper.pdf":        {IsDir: false, Content: "My Paper", ModTime: baseTime.Add(2 * time.Hour)},
-		"Docs/presentation.ppt": {IsDir: false, Content: "Noooo", ModTime: baseTime.Add(3 * time.Hour)},
-		"images/image.png":      {IsDir: false, Content: "Simple image", ModTime: baseTime.Add(4 * time.Hour)},
+		"README.md":                  {IsDir: false, Content: "Temp Root", ModTime: baseTime},
+		"never-open-this":            {IsDir: false, Content: "Nothing", ModTime: baseTime.Add(1 * time.Hour)},
+		"Docs/paper.pdf":             {IsDir: false, Content: "My Paper", ModTime: baseTime.Add(2 * time.Hour)},
+		"Docs/presentation.ppt":      {IsDir: false, Content: "Noooo", ModTime: baseTime.Add(3 * time.Hour)},
+		"Docs/archive/2026/note.txt": {IsDir: false, Content: "Deep Note", ModTime: baseTime.Add(5 * time.Hour)},
+		"images/image.png":           {IsDir: false, Content: "Simple image", ModTime: baseTime.Add(4 * time.Hour)},
+		"images/사진/가족여행.jpg":         {IsDir: false, Content: "Family Trip", ModTime: baseTime.Add(6 * time.Hour)},
 	}
 
 	for p := range fixtures {
@@ -111,7 +114,7 @@ func WantEntries(fixtures map[string]Fixture, targetDir string) []storage.Entry 
 	entries := make([]storage.Entry, 0)
 	for p := range fixtures {
 		if path.Dir(p) == targetDir {
-			entries = append(entries, fixtures[p].toEntry())
+			entries = append(entries, fixtures[p].ToEntry())
 		}
 	}
 	return entries
@@ -140,7 +143,7 @@ func WantSortedEntries(fixtures map[string]Fixture, targetDir string, names ...s
 			p = path.Join(targetDir, name)
 		}
 		if f, exists := fixtures[p]; exists {
-			entries = append(entries, f.toEntry())
+			entries = append(entries, f.ToEntry())
 		}
 	}
 	return entries
