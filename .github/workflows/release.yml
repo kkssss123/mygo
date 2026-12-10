@@ -48,13 +48,14 @@ jobs:
         if: always()
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           if [ -z "$DISCORD_WEBHOOK" ]; then exit 0; fi
 
-          if [ "${{ job.status }}" = "success" ]; then
-            MSG="✅ **[MyGo ${GITHUB_REF_NAME}] Release succeeded**\nhttps://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
+          if [ "${JOB_STATUS}" = "success" ]; then
+            MSG="✅ **[MyGo ${GITHUB_REF_NAME}] Release succeeded**\nhttps://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
           else
-            MSG="❌ **[MyGo ${GITHUB_REF_NAME}] Release failed**\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            MSG="❌ **[MyGo ${GITHUB_REF_NAME}] Release failed**\nhttps://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           fi
 
           curl -sS -H "Content-Type: application/json" \
