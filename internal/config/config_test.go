@@ -4,9 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kkssss123/mygo/internal/config"
 )
+
+var allEnvKeys = []string{
+	"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_AUTH_FILE", "MYGO_SESSION_TTL",
+	"MYGO_HOST", "MYGO_PORT", "MYGO_PUBLIC_URL", "MYGO_TLS_CERT",
+	"MYGO_TLS_KEY", "MYGO_DEV",
+}
 
 func TestLoad(t *testing.T) {
 	cwd, err := os.Getwd()
@@ -30,14 +37,16 @@ func TestLoad(t *testing.T) {
 			envs: map[string]string{},
 			args: nil,
 			want: config.Config{
-				RootDir:   cwd,
-				LogPath:   filepath.Join(cacheDir, "mygo", "mygo.log"),
-				Host:      "",
-				Port:      8080,
-				PublicURL: "",
-				TLSCert:   "",
-				TLSKey:    "",
-				Dev:       false,
+				RootDir:    cwd,
+				LogPath:    filepath.Join(cacheDir, "mygo", "mygo.log"),
+				AuthPath:   filepath.Join(cacheDir, "mygo", ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Host:       "",
+				Port:       8080,
+				PublicURL:  "",
+				TLSCert:    "",
+				TLSKey:     "",
+				Dev:        false,
 			},
 		},
 		{
@@ -45,6 +54,7 @@ func TestLoad(t *testing.T) {
 			envs: map[string]string{
 				"MYGO_ROOT_DIR":   filepath.Join(cwd, "mygo"),
 				"MYGO_LOG_FILE":   filepath.Join(cwd, "mygo.log"),
+				"MYGO_AUTH_FILE":  filepath.Join(cwd, ".auth"),
 				"MYGO_HOST":       "127.0.0.1",
 				"MYGO_PORT":       "9090",
 				"MYGO_PUBLIC_URL": "https://192.168.0.10:9090",
@@ -54,48 +64,57 @@ func TestLoad(t *testing.T) {
 			},
 			args: nil,
 			want: config.Config{
-				RootDir:   filepath.Join(cwd, "mygo"),
-				LogPath:   filepath.Join(cwd, "mygo.log"),
-				Host:      "127.0.0.1",
-				Port:      9090,
-				PublicURL: "https://192.168.0.10:9090",
-				TLSCert:   filepath.Join(cwd, "cert.pem"),
-				TLSKey:    filepath.Join(cwd, "key.pem"),
-				Dev:       true,
+				RootDir:    filepath.Join(cwd, "mygo"),
+				LogPath:    filepath.Join(cwd, "mygo.log"),
+				AuthPath:   filepath.Join(cwd, ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Host:       "127.0.0.1",
+				Port:       9090,
+				PublicURL:  "https://192.168.0.10:9090",
+				TLSCert:    filepath.Join(cwd, "cert.pem"),
+				TLSKey:     filepath.Join(cwd, "key.pem"),
+				Dev:        true,
 			},
 		},
 		{
 			name: "relative paths convert to absolute",
 			envs: map[string]string{
-				"MYGO_ROOT_DIR": "relative/root",
-				"MYGO_LOG_FILE": "relative/log",
-				"MYGO_TLS_CERT": "certs/cert.pem",
-				"MYGO_TLS_KEY":  "certs/key.pem",
+				"MYGO_ROOT_DIR":  "relative/root",
+				"MYGO_LOG_FILE":  "relative/log",
+				"MYGO_AUTH_FILE": "relative/.auth",
+				"MYGO_TLS_CERT":  "certs/cert.pem",
+				"MYGO_TLS_KEY":   "certs/key.pem",
 			},
 			args: nil,
 			want: config.Config{
-				RootDir: filepath.Join(cwd, "relative", "root"),
-				LogPath: filepath.Join(cwd, "relative", "log"),
-				Port:    8080,
-				TLSCert: filepath.Join(cwd, "certs", "cert.pem"),
-				TLSKey:  filepath.Join(cwd, "certs", "key.pem"),
+				RootDir:    filepath.Join(cwd, "relative", "root"),
+				LogPath:    filepath.Join(cwd, "relative", "log"),
+				AuthPath:   filepath.Join(cwd, "relative", ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Port:       8080,
+				TLSCert:    filepath.Join(cwd, "certs", "cert.pem"),
+				TLSKey:     filepath.Join(cwd, "certs", "key.pem"),
 			},
 		},
 		{
 			name: "CLI flags override environment variables",
 			envs: map[string]string{
-				"MYGO_ROOT_DIR":   "env/root",
-				"MYGO_LOG_FILE":   "env/log",
-				"MYGO_HOST":       "127.0.0.1",
-				"MYGO_PORT":       "9090",
-				"MYGO_PUBLIC_URL": "http://192.168.0.10:9090",
-				"MYGO_TLS_CERT":   "env/cert.pem",
-				"MYGO_TLS_KEY":    "env/key.pem",
-				"MYGO_DEV":        "false",
+				"MYGO_ROOT_DIR":    "env/root",
+				"MYGO_LOG_FILE":    "env/log",
+				"MYGO_AUTH_FILE":   "env/.auth",
+				"MYGO_SESSION_TTL": "3h",
+				"MYGO_HOST":        "127.0.0.1",
+				"MYGO_PORT":        "9090",
+				"MYGO_PUBLIC_URL":  "http://192.168.0.10:9090",
+				"MYGO_TLS_CERT":    "env/cert.pem",
+				"MYGO_TLS_KEY":     "env/key.pem",
+				"MYGO_DEV":         "false",
 			},
 			args: []string{
 				"-root", "flag/root",
 				"-log", "flag/log",
+				"-auth", "flag/.auth",
+				"-session-ttl", "1h",
 				"-host", "0.0.0.0",
 				"-port", "3000",
 				"-public-url", "https://mygo.local:3000",
@@ -104,21 +123,32 @@ func TestLoad(t *testing.T) {
 				"-dev",
 			},
 			want: config.Config{
-				RootDir:   filepath.Join(cwd, "flag", "root"),
-				LogPath:   filepath.Join(cwd, "flag", "log"),
-				Host:      "0.0.0.0",
-				Port:      3000,
-				PublicURL: "https://mygo.local:3000",
-				TLSCert:   filepath.Join(cwd, "flag", "cert.pem"),
-				TLSKey:    filepath.Join(cwd, "flag", "key.pem"),
-				Dev:       true,
+				RootDir:    filepath.Join(cwd, "flag", "root"),
+				LogPath:    filepath.Join(cwd, "flag", "log"),
+				AuthPath:   filepath.Join(cwd, "flag", ".auth"),
+				SessionTTL: time.Hour,
+				Host:       "0.0.0.0",
+				Port:       3000,
+				PublicURL:  "https://mygo.local:3000",
+				TLSCert:    filepath.Join(cwd, "flag", "cert.pem"),
+				TLSKey:     filepath.Join(cwd, "flag", "key.pem"),
+				Dev:        true,
 			},
 		},
-	}
-
-	allEnvKeys := []string{
-		"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_HOST", "MYGO_PORT",
-		"MYGO_PUBLIC_URL", "MYGO_TLS_CERT", "MYGO_TLS_KEY", "MYGO_DEV",
+		{
+			name: "auth path defaults to log file directory when custom log path is set",
+			envs: map[string]string{
+				"MYGO_LOG_FILE": "custom/logs/mygo.log",
+			},
+			args: nil,
+			want: config.Config{
+				RootDir:    cwd,
+				LogPath:    filepath.Join(cwd, "custom", "logs", "mygo.log"),
+				AuthPath:   filepath.Join(cwd, "custom", "logs", ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Port:       8080,
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -156,6 +186,10 @@ func TestLoad_Errors(t *testing.T) {
 			envs: map[string]string{"MYGO_DEV": "not-a-bool"},
 		},
 		{
+			name: "invalid MYGO_SESSION_TTL env",
+			envs: map[string]string{"MYGO_SESSION_TTL": "not-a-duration"},
+		},
+		{
 			name: "port below range (0)",
 			args: []string{"-port", "0"},
 		},
@@ -187,11 +221,14 @@ func TestLoad_Errors(t *testing.T) {
 			name: "unknown flag",
 			args: []string{"-unknown-flag"},
 		},
-	}
-
-	allEnvKeys := []string{
-		"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_HOST", "MYGO_PORT",
-		"MYGO_PUBLIC_URL", "MYGO_TLS_CERT", "MYGO_TLS_KEY", "MYGO_DEV",
+		{
+			name: "zero session TTL",
+			args: []string{"-session-ttl", "0s"},
+		},
+		{
+			name: "negative session TTL",
+			args: []string{"-session-ttl", "-500ms"},
+		},
 	}
 
 	for _, tt := range tests {
