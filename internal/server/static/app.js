@@ -23,7 +23,10 @@ function activeTheme() {
 function renderThemeButtons() {
     const dark = activeTheme() === "dark";
     document.querySelectorAll(".theme-toggle").forEach((btn) => {
-        btn.querySelector(".theme-label").textContent = dark ? "밝게 보기" : "어둡게 보기";
+        const label = dark ? "밝게 보기" : "어둡게 보기";
+        btn.querySelector(".theme-label").textContent = label;
+        btn.title = label; // 아이콘만 보이는 PC 헤더 버튼용 툴팁/접근성 이름
+        btn.setAttribute("aria-label", label);
         btn.querySelector(".theme-icon").innerHTML = dark ? THEME_ICONS.sun : THEME_ICONS.moon;
     });
 }
@@ -54,8 +57,26 @@ document.querySelectorAll(".theme-toggle").forEach((btn) => {
     });
 });
 
-let currentPath = "";
+// ---------- 보호된 API 호출 ----------
+// 세션이 만료되면 보호된 API는 401을 준다. 탐색기 코드는 이 래퍼로 호출하고,
+// 401이면 즉시 로그인 화면으로 돌아간다(handleUnauthorized는 아래 인증 섹션에 있다).
+class UnauthorizedError extends Error {
+    constructor() {
+        super("unauthorized");
+        this.name = "UnauthorizedError";
+    }
+}
 
+async function apiFetch(url, options) {
+    const res = await fetch(url, { credentials: "same-origin", ...options });
+    if (res.status === 401) {
+        handleUnauthorized();
+        throw new UnauthorizedError();
+    }
+    return res;
+}
+
+let currentPath = "";
 const entryList = document.getElementById("entry-list");
 const currentPathEl = document.getElementById("current-path");
 const btnUp = document.getElementById("btn-up");
@@ -198,11 +219,12 @@ async function loadEntries(path, push = true, q = "") {
     try {
         const params = new URLSearchParams({ path, sort: sortBy, order: sortOrder });
         if (q) params.set("q", q);
-        const res = await fetch(`/api/entries?${params}`, { signal: ctrl.signal });
+        const res = await apiFetch(`/api/entries?${params}`, { signal: ctrl.signal });
         if (!res.ok) throw new Error(res.status);
         entries = await res.json();
     } catch (e) {
         if (e.name === "AbortError" || ctrl.signal.aborted || seq !== loadSeq) return false;
+        if (e.name === "UnauthorizedError") return false; // 로그인 화면으로 이미 전환됨
         setSearchPending(false);
         entryList.innerHTML = "";
         searchNotice.hidden = true;
@@ -461,8 +483,22 @@ function renderBreadcrumb() {
         sep.setAttribute("aria-hidden", "true");
         currentPathEl.append(sep);
     });
-    currentPathEl.scrollLeft = currentPathEl.scrollWidth;
+    scrollBreadcrumbToEnd();
 }
+// 현재 위치(맨 오른쪽)가 항상 보이게 한다. 레이아웃이 확정된 다음 프레임에서도 한 번 더 맞춘다.
+function scrollBreadcrumbToEnd() {
+    currentPathEl.scrollLeft = currentPathEl.scrollWidth;
+    requestAnimationFrame(() => { currentPathEl.scrollLeft = currentPathEl.scrollWidth; });
+}
+// PC 마우스 휠(세로)을 가로 스크롤로 바꾼다. 실제로 가로로 움직일 때만 기본 동작을 막는다.
+currentPathEl.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.deltaX !== 0 || e.deltaY === 0) return; // 확대/가로 입력(트랙패드)은 그대로 둔다
+    const el = currentPathEl;
+    if (el.scrollWidth <= el.clientWidth) return;
+    const before = el.scrollLeft;
+    el.scrollLeft += e.deltaY;
+    if (el.scrollLeft !== before) e.preventDefault();
+}, { passive: false });
 
 // 경로/홈/폴더 이동은 q 없이 호출하므로 검색어가 초기화된다.
 function navigateTo(path) {
@@ -474,6 +510,7 @@ function navigateTo(path) {
 btnUp.addEventListener("click", () => navigateTo(""));
 
 window.addEventListener("popstate", async (e) => {
+    if (authState !== "ok") return; // 로그인 화면에서는 탐색하지 않는다(로그인 후 주소 기준으로 다시 불러온다)
     clearTimeout(searchTimer);
     forceSearchSync = true;
     const state = e.state || {};
@@ -1013,6 +1050,7 @@ document.addEventListener("click", (e) => {
     if (!listMenu.hidden && !e.target.closest("#list-menu")) closeListMenu();
 });
 listSelectBtn.addEventListener("click", () => setSelectMode(true));
+document.getElementById("hdr-select").addEventListener("click", () => setSelectMode(true));
 selectCancelBtn.addEventListener("click", () => setSelectMode(false));
 selectAllBtn.addEventListener("click", () => {
     const items = selectableEntries();
@@ -1065,6 +1103,7 @@ function downloadFiles(items) {
 
 actionDownload.addEventListener("click", () => {
     if (selectedKeys.size === 0) return;
+    if (authState !== "ok") return;
     // 화면 순서대로 선택 항목을 모은 뒤 선택 모드를 끝낸다.
     const items = selectableEntries()
         .filter((e) => selectedKeys.has(entryPath(e)))
@@ -1323,6 +1362,7 @@ function createVerticalSlide() {
         img.addEventListener("error", () => {
             page.classList.add("loaded", "is-error");
             page.textContent = `${entry.name} 파일을 불러오지 못했습니다.`;
+            verifyAuth();
         });
         img.src = fileUrl(entry, true);
         page.append(img);
@@ -1367,7 +1407,7 @@ function loadTextSlide(slide, entry) {
     slide._abort = ctrl; // disposeSlide()가 슬라이드 전환/닫기 때 중단한다.
     (async () => {
         try {
-            const res = await fetch(fileUrl(entry, true), { signal: ctrl.signal });
+            const res = await apiFetch(fileUrl(entry, true), { signal: ctrl.signal });
             if (!res.ok) throw new Error(String(res.status));
             // 목록 이후 파일이 커졌을 수 있으므로 응답 헤더로 한 번 더 확인한다.
             const len = Number(res.headers.get("Content-Length"));
@@ -1386,6 +1426,7 @@ function loadTextSlide(slide, entry) {
             slide.append(pre);
         } catch (e) {
             if (e.name === "AbortError" || ctrl.signal.aborted) return; // 중단된 요청은 조용히 무시
+            if (e.name === "UnauthorizedError") return; // 로그인 화면으로 이미 전환됨
             if (slide !== viewerSlide) return;
             renderFallback(slide, entry);
         } finally {
@@ -1402,7 +1443,11 @@ function createSlide(entry, index) {
         renderFallback(slide, entry);
         return slide;
     }
-    const fail = () => renderFallback(slide, entry);
+    // <img>/<video>는 응답 코드를 알 수 없으므로, 실패하면 세션이 만료됐는지 확인한다.
+    const fail = () => {
+        renderFallback(slide, entry);
+        verifyAuth();
+    };
     if (kind === "image") {
         if (viewerMode === "vertical") return createVerticalSlide();
         slide.append(makeImage(entry, fail));
@@ -1777,11 +1822,432 @@ viewerStage.addEventListener("click", (e) => {
     else toggleChrome();
 });
 
-const initialPath = pathFromUrl();
-const initialFile = fileFromUrl();
-const initialQuery = queryFromUrl();
-history.replaceState({ path: initialPath, q: initialQuery, file: initialFile }, "", location.href);
-currentPath = null;
-loadEntries(initialPath, false, initialQuery).then(() => {
-    if (initialFile && currentPath === initialPath) openViewer(initialFile, false);
+// ---------- 인증 (세션) ----------
+// 페이지를 열면 먼저 GET /api/auth/status로 상태를 확인하고,
+// 미설정 → 비밀번호 설정 / 미로그인 → 로그인 / 로그인됨 → 탐색기 순으로 분기한다.
+const authScreen = document.getElementById("auth-screen");
+const authPanels = {
+    pending: document.getElementById("auth-pending"),
+    offline: document.getElementById("auth-offline"),
+    setup: document.getElementById("setup-form"),
+    login: document.getElementById("login-form"),
+};
+const setupForm = authPanels.setup;
+const loginForm = authPanels.login;
+const pwModal = document.getElementById("pw-modal");
+const pwForm = document.getElementById("pw-form");
+const PW_MIN_CHARS = 8;
+const PW_MAX_BYTES = 72; // bcrypt 한도
+
+let authState = "pending"; // "pending" | "ok" | "locked"
+let authCheck = null; // 진행 중인 verifyAuth (중복 확인 방지)
+
+const textEncoder = new TextEncoder();
+
+function checkPassword(pw) {
+    const bytes = textEncoder.encode(pw).length;
+    return { len: pw.length >= PW_MIN_CHARS, bytes: bytes <= PW_MAX_BYTES, byteCount: bytes };
+}
+
+function passwordProblem(pw) {
+    const r = checkPassword(pw);
+    if (!r.len) return `비밀번호는 ${PW_MIN_CHARS}자 이상이어야 합니다.`;
+    if (!r.bytes) return "비밀번호가 너무 깁니다. 조금 짧게 정해 주세요.";
+    return "";
+}
+
+// ---------- 비밀번호 표시/숨김 토글 ----------
+const EYE_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17.4 17.4 0 0 1-3.2 4.2"/>' +
+    '<path d="M6.6 6.6A17.4 17.4 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 5.4-1.6"/>' +
+    '<path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/></svg>';
+
+function setPasswordVisible(btn, visible) {
+    const input = document.getElementById(btn.getAttribute("aria-controls"));
+    if (input) input.type = visible ? "text" : "password";
+    btn.setAttribute("aria-pressed", String(visible));
+    btn.setAttribute("aria-label", visible ? "비밀번호 숨기기" : "비밀번호 표시");
+    // 가려진 상태 = 눈 열림 아이콘(누르면 표시), 보이는 상태 = 눈 가림 아이콘(누르면 숨김)
+    btn.innerHTML = visible ? EYE_OFF_ICON : EYE_ICON;
+}
+
+// 화면 전환이나 모달을 닫을 때 모든 입력창을 다시 password로 돌린다.
+function resetPasswordVisibility(root) {
+    root.querySelectorAll(".pw-toggle").forEach((btn) => setPasswordVisible(btn, false));
+}
+
+document.querySelectorAll(".pw-toggle").forEach((btn) => {
+    setPasswordVisible(btn, false);
+    btn.addEventListener("click", () => setPasswordVisible(btn, btn.getAttribute("aria-pressed") !== "true"));
 });
+
+// ---------- 실시간 비밀번호 조건 검증 ----------
+// 새 비밀번호 체크리스트, 확인 일치 문구, 제출 버튼 활성화를 입력할 때마다 갱신한다.
+const PW_RULE_FORMS = [
+    { form: setupForm, pw: "setup-password", confirm: "setup-confirm" },
+    { form: pwForm, pw: "pw-new", confirm: "pw-confirm", current: "pw-current" },
+];
+
+function ruleFormOf(form) {
+    return PW_RULE_FORMS.find((cfg) => cfg.form === form) || null;
+}
+
+// 입력창 테두리 색으로 상태를 보여준다. state: "" (중립) | "ok" | "bad"
+function setInputState(input, state) {
+    input.classList.toggle("is-ok", state === "ok");
+    input.classList.toggle("is-bad", state === "bad");
+}
+
+function updatePasswordRules(cfg) {
+    const pwInput = document.getElementById(cfg.pw);
+    const confirmInput = document.getElementById(cfg.confirm);
+    const pw = pwInput.value;
+    const confirm = confirmInput.value;
+    const r = checkPassword(pw);
+    const started = pw.length > 0;
+    const rulesOk = r.len && r.bytes;
+    // 체크리스트는 입력을 시작한 뒤, 아직 충족하지 못한 조건이 있을 때만 보인다.
+    const list = cfg.form.querySelector(`.pw-rules[data-for="${cfg.pw}"]`);
+    list.hidden = !started || rulesOk;
+    for (const li of list.querySelectorAll("li[data-rule]")) {
+        const ok = r[li.dataset.rule];
+        li.classList.toggle("is-ok", ok);
+        li.classList.toggle("is-bad", !ok);
+    }
+    list.querySelector(".pw-bytes").textContent = `${r.byteCount} / ${PW_MAX_BYTES} bytes`;
+    setInputState(pwInput, started ? (rulesOk ? "ok" : "bad") : "");
+
+    const match = cfg.form.querySelector(".pw-match");
+    const matches = pw === confirm;
+    setInputState(confirmInput, pw && confirm ? (matches ? "ok" : "bad") : "");
+    // 두 칸이 모두 입력됐는데 다를 때만 안내한다(일치하면 초록 테두리로 충분하다).
+    if (pw && confirm && !matches) {
+        match.textContent = "비밀번호가 일치하지 않습니다";
+        match.className = "pw-match is-bad";
+        match.hidden = false;
+    } else {
+        match.hidden = true;
+    }
+
+    const currentOk = !cfg.current || document.getElementById(cfg.current).value !== "";
+    const valid = r.len && r.bytes && confirm !== "" && matches && currentOk;
+    // 요청 중에는 setFormBusy가 버튼을 잠그고, 끝나면 다시 이 함수로 상태를 맞춘다.
+    if (cfg.form.getAttribute("aria-busy") !== "true") {
+        cfg.form.querySelector(".auth-submit").disabled = !valid;
+    }
+}
+
+PW_RULE_FORMS.forEach((cfg) => {
+    cfg.form.addEventListener("input", () => updatePasswordRules(cfg));
+    updatePasswordRules(cfg); // 처음에는 제출 버튼이 비활성
+});
+
+function setFormError(form, message) {
+    const el = form.querySelector(".auth-error");
+    el.textContent = message;
+    el.hidden = !message;
+}
+
+function setFormBusy(form, busy) {
+    form.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+    form.setAttribute("aria-busy", String(busy));
+    // 요청이 끝나면 제출 버튼은 조건 충족 여부에 따라 다시 정한다.
+    const cfg = !busy && ruleFormOf(form);
+    if (cfg) updatePasswordRules(cfg);
+}
+function resetForm(form) {
+    form.reset();
+    resetPasswordVisibility(form);
+    setFormError(form, "");
+    setFormBusy(form, false);
+    const notice = form.querySelector(".auth-notice");
+    if (notice) notice.hidden = true;
+}
+
+async function postJson(url, body) {
+    return fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+}
+
+async function fetchAuthStatus() {
+    const res = await fetch("/api/auth/status", { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    return res.json();
+}
+
+// 탐색기 화면과 상태를 모두 비운다(로그아웃/세션 만료).
+function lockApp() {
+    authState = "locked";
+    document.documentElement.classList.remove("auth-ok");
+    cancelListRequest();
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    closeViewer();
+    setSelectMode(false);
+    closeListMenu();
+    closeMenu();
+    closePasswordModal();
+    setSearchOpen(false);
+    setSearchPending(false);
+    searchInput.value = "";
+    entryList.innerHTML = "";
+    currentEntries = [];
+    folderCache = null;
+    selectedKeys.clear();
+    currentPath = null;
+    currentQuery = "";
+    statusMsg.hidden = true;
+    searchNotice.hidden = true;
+}
+
+function showAuthScreen(mode, notice = "") {
+    if (authState === "ok") lockApp();
+    else authState = mode === "pending" ? "pending" : "locked";
+    document.documentElement.classList.remove("auth-ok", "auth-pending");
+    authScreen.hidden = false;
+    // 화면 전환 시 이전 입력값과 오류를 지운다.
+    resetForm(setupForm);
+    resetForm(loginForm);
+    for (const [key, panel] of Object.entries(authPanels)) panel.hidden = key !== mode;
+    if (mode === "login" && notice) {
+        const el = loginForm.querySelector(".auth-notice");
+        el.textContent = notice;
+        el.hidden = false;
+    }
+    const first = authPanels[mode].querySelector("input:not([hidden])");
+    if (first) first.focus({ preventScroll: true });
+}
+
+// 로그인 성공 후 주소(?path=&q=&file=)를 기준으로 탐색기를 처음부터 불러온다.
+function enterApp() {
+    authState = "ok";
+    authScreen.hidden = true;
+    resetForm(setupForm);
+    resetForm(loginForm);
+    document.documentElement.classList.remove("auth-pending");
+    document.documentElement.classList.add("auth-ok");
+    const path = pathFromUrl();
+    const file = fileFromUrl();
+    const q = queryFromUrl();
+    history.replaceState({ path, q, file }, "", location.href);
+    currentPath = null;
+    loadEntries(path, false, q).then(() => {
+        if (file && currentPath === path) openViewer(file, false);
+    });
+}
+
+async function refreshAuth(notice = "") {
+    let st;
+    try {
+        st = await fetchAuthStatus();
+    } catch (e) {
+        showAuthScreen("offline");
+        return;
+    }
+    if (!st.initialized) showAuthScreen("setup");
+    else if (!st.authenticated) showAuthScreen("login", notice);
+    else enterApp();
+}
+
+// 보호된 API가 401을 주면 탐색기를 닫고 상태를 다시 확인해 맞는 화면을 보여준다.
+function handleUnauthorized() {
+    if (authState !== "ok") return;
+    lockApp();
+    refreshAuth("세션이 만료되었습니다. 다시 로그인해 주세요.");
+}
+
+// 응답 코드를 직접 볼 수 없는 요청(<img>, <video>, 다운로드) 뒤에 세션이 살아 있는지 확인한다.
+function verifyAuth() {
+    if (authState !== "ok" || authCheck) return authCheck;
+    authCheck = fetchAuthStatus()
+        .then((st) => {
+            if (!st.initialized || !st.authenticated) handleUnauthorized();
+        })
+        .catch(() => { /* 네트워크 오류는 세션 만료로 보지 않는다 */ })
+        .finally(() => { authCheck = null; });
+    return authCheck;
+}
+
+// 다운로드 링크(<a download>)는 401이어도 페이지가 알 수 없으므로 잠시 뒤 세션을 확인한다.
+document.addEventListener("click", (e) => {
+    if (authState === "ok" && e.target.closest && e.target.closest("a[download]")) {
+        setTimeout(verifyAuth, 1500);
+    }
+}, true);
+// 다른 앱에 갔다가 돌아왔을 때 세션이 끝났으면 바로 로그인 화면으로 보낸다.
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") verifyAuth();
+});
+
+document.getElementById("auth-retry").addEventListener("click", () => {
+    showAuthScreen("pending");
+    refreshAuth();
+});
+
+setupForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pw = document.getElementById("setup-password").value;
+    const confirm = document.getElementById("setup-confirm").value;
+    const problem = passwordProblem(pw) || (pw !== confirm ? "두 비밀번호가 일치하지 않습니다." : "");
+    if (problem) {
+        setFormError(setupForm, problem);
+        return;
+    }
+    setFormError(setupForm, "");
+    setFormBusy(setupForm, true);
+    try {
+        const res = await postJson("/api/setup", { password: pw });
+        if (res.status === 204) {
+            enterApp();
+        } else if (res.status === 409) {
+            await refreshAuth("비밀번호가 이미 설정되어 있습니다. 로그인해 주세요.");
+        } else if (res.status === 400) {
+            setFormError(setupForm, "사용할 수 없는 비밀번호입니다. 8자 이상, 너무 길지 않게 정해 주세요.");
+        } else {
+            setFormError(setupForm, "설정하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+    } catch (err) {
+        setFormError(setupForm, "서버에 연결하지 못했습니다.");
+    } finally {
+        setFormBusy(setupForm, false);
+    }
+});
+
+loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault(); // Enter 키 제출도 여기로 들어온다
+    const input = document.getElementById("login-password");
+    if (!input.value) {
+        setFormError(loginForm, "비밀번호를 입력해 주세요.");
+        return;
+    }
+    setFormError(loginForm, "");
+    setFormBusy(loginForm, true);
+    try {
+        const res = await postJson("/api/login", { password: input.value });
+        if (res.status === 204) {
+            enterApp();
+        } else if (res.status === 401) {
+            setFormError(loginForm, "비밀번호가 올바르지 않습니다.");
+            input.value = "";
+            input.focus();
+        } else if (res.status === 409) {
+            await refreshAuth(); // 아직 비밀번호가 없다 → 설정 화면
+        } else {
+            setFormError(loginForm, "로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+    } catch (err) {
+        setFormError(loginForm, "서버에 연결하지 못했습니다.");
+    } finally {
+        setFormBusy(loginForm, false);
+    }
+});
+
+// ---------- 로그아웃 ----------
+const logoutBtn = document.getElementById("list-logout");
+logoutBtn.addEventListener("click", async () => {
+    closeListMenu();
+    logoutBtn.disabled = true;
+    try {
+        const res = await postJson("/api/logout");
+        // 204(로그아웃) 또는 401(이미 만료)이면 로그인 화면으로 간다.
+        if (res.status === 204 || res.status === 401) {
+            lockApp();
+            showAuthScreen("login", "로그아웃되었습니다.");
+        } else {
+            showToast("로그아웃하지 못했습니다.");
+        }
+    } catch (err) {
+        showToast("서버에 연결하지 못했습니다.");
+    } finally {
+        logoutBtn.disabled = false;
+    }
+});
+
+// ---------- 비밀번호 변경 모달 ----------
+const changePwBtn = document.getElementById("list-change-pw");
+let pwModalReturnFocus = null;
+
+function openPasswordModal() {
+    closeListMenu();
+    resetForm(pwForm);
+    // PC에서는 ⋮ 버튼이 숨겨져 있으므로 보이는 쪽(비밀번호 변경 버튼)으로 포커스를 돌려준다.
+    pwModalReturnFocus = listMenuBtn.offsetParent === null ? changePwBtn : listMenuBtn;
+    pwModal.hidden = false;
+    document.getElementById("pw-current").focus();
+}
+
+function closePasswordModal() {
+    if (pwModal.hidden) return;
+    pwModal.hidden = true;
+    resetForm(pwForm);
+    if (pwModalReturnFocus && authState === "ok") pwModalReturnFocus.focus({ preventScroll: true });
+    pwModalReturnFocus = null;
+}
+
+changePwBtn.addEventListener("click", openPasswordModal);
+pwModal.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => {
+    if (pwForm.getAttribute("aria-busy") !== "true") closePasswordModal();
+}));
+pwModal.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && pwForm.getAttribute("aria-busy") !== "true") {
+        e.preventDefault();
+        closePasswordModal();
+    }
+});
+
+pwForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const current = document.getElementById("pw-current").value;
+    const next = document.getElementById("pw-new").value;
+    const confirm = document.getElementById("pw-confirm").value;
+    let problem = "";
+    if (!current) problem = "현재 비밀번호를 입력해 주세요.";
+    else problem = passwordProblem(next);
+    if (!problem && next !== confirm) problem = "새 비밀번호가 서로 일치하지 않습니다.";
+    if (!problem && next === current) problem = "현재 비밀번호와 다른 비밀번호를 입력해 주세요.";
+    if (problem) {
+        setFormError(pwForm, problem);
+        return;
+    }
+    setFormError(pwForm, "");
+    setFormBusy(pwForm, true);
+    try {
+        const res = await postJson("/api/change-password", { current_password: current, new_password: next });
+        if (res.status === 204) {
+            setFormBusy(pwForm, false);
+            closePasswordModal();
+            showToast("비밀번호를 변경했습니다.");
+            return;
+        }
+        if (res.status === 401) {
+            // 401은 "현재 비밀번호 불일치"와 "세션 만료" 두 경우가 있다. 세션부터 확인한다.
+            const st = await fetchAuthStatus().catch(() => null);
+            if (st && !st.authenticated) {
+                setFormBusy(pwForm, false);
+                handleUnauthorized();
+                return;
+            }
+            setFormError(pwForm, "현재 비밀번호가 올바르지 않습니다.");
+            const cur = document.getElementById("pw-current");
+            cur.value = "";
+            cur.focus();
+        } else if (res.status === 400) {
+            setFormError(pwForm, "사용할 수 없는 새 비밀번호입니다. 8자 이상, 너무 길지 않게 정해 주세요.");
+        } else {
+            setFormError(pwForm, "변경하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        }
+    } catch (err) {
+        setFormError(pwForm, "서버에 연결하지 못했습니다.");
+    }
+    setFormBusy(pwForm, false);
+});
+
+refreshAuth();
