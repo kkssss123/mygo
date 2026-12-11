@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/kkssss123/mygo/internal/auth"
 	"github.com/kkssss123/mygo/internal/storage"
 )
 
@@ -20,16 +21,18 @@ var assets embed.FS
 
 type Server struct {
 	storage *storage.Storage
+	auth    *auth.Manager
 	logger  *slog.Logger
 	dev     bool
 }
 
-func New(storage *storage.Storage, logger *slog.Logger, dev bool) *Server {
+func New(storage *storage.Storage, authMgr *auth.Manager, logger *slog.Logger, dev bool) *Server {
 	if logger == nil {
 		logger = NewLogger(io.Discard, io.Discard)
 	}
 	return &Server{
 		storage: storage,
+		auth:    authMgr,
 		logger:  logger,
 		dev:     dev,
 	}
@@ -50,9 +53,15 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	mux.Handle("GET /", http.FileServerFS(staticFS))
-	mux.HandleFunc("GET /api/entries", s.ReadEntries)
-	mux.HandleFunc("GET /api/files", s.ServeFile)
-	mux.HandleFunc("POST /api/download-zip", s.DownloadZip)
+	mux.HandleFunc("GET /api/auth/status", s.authStatus)
+	mux.HandleFunc("POST /api/setup", s.setupAuth)
+	mux.HandleFunc("POST /api/login", s.login)
+
+	mux.HandleFunc("POST /api/logout", s.authMiddleware(s.logout))
+	mux.HandleFunc("POST /api/change-password", s.authMiddleware(s.changePassword))
+	mux.HandleFunc("GET /api/entries", s.authMiddleware(s.readEntries))
+	mux.HandleFunc("GET /api/files", s.authMiddleware(s.serveFile))
+	mux.HandleFunc("POST /api/download-zip", s.authMiddleware(s.downloadZip))
 	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))
 }
 
@@ -70,7 +79,7 @@ func translateError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
+func (s *Server) readEntries(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	query := r.URL.Query().Get("q")
 	opts := storage.SortOptions{
@@ -113,7 +122,7 @@ func (s *Server) ReadEntries(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) ServeFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	stream, info, err := s.storage.OpenFile(target)
 	if err != nil {
@@ -163,7 +172,7 @@ func (z *zipResponseWriter) Write(p []byte) (int, error) {
 	return z.w.Write(p)
 }
 
-func (s *Server) DownloadZip(w http.ResponseWriter, r *http.Request) {
+func (s *Server) downloadZip(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 
 	if err := r.ParseForm(); err != nil {

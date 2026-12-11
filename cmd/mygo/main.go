@@ -18,6 +18,7 @@ import (
 
 	"github.com/mdp/qrterminal/v4"
 
+	"github.com/kkssss123/mygo/internal/auth"
 	"github.com/kkssss123/mygo/internal/config"
 	"github.com/kkssss123/mygo/internal/server"
 	"github.com/kkssss123/mygo/internal/storage"
@@ -71,13 +72,18 @@ func setupLogger(logPath string) (*slog.Logger, func() error, error) {
 }
 
 func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, func() error, error) {
+	authMgr, err := auth.Load(cfg.AuthPath, cfg.SessionTTL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load auth: %w", err)
+	}
+
 	root, err := os.OpenRoot(cfg.RootDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %q: %w", cfg.RootDir, err)
 	}
 
 	st := storage.New(root.FS())
-	app := server.New(st, logger, cfg.Dev)
+	app := server.New(st, authMgr, logger, cfg.Dev)
 	if cfg.Dev {
 		logger.Warn("Running in DEV mode: serving static files from internal/server/static")
 	}

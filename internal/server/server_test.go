@@ -103,7 +103,7 @@ func TestReadEntries(t *testing.T) {
 		},
 	}
 
-	srv := server.New(st, nil, false)
+	srv := server.New(st, nil, nil, false)
 	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,7 +242,7 @@ func TestServeFile(t *testing.T) {
 		},
 	}
 
-	srv := server.New(st, nil, false)
+	srv := server.New(st, nil, nil, false)
 	handler := srv.Handler()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -354,7 +354,7 @@ func TestStorageErrorMapping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := storage.New(testutil.ErrFS{Err: tt.err})
-			handler := server.New(st, nil, false).Handler()
+			handler := server.New(st, nil, nil, false).Handler()
 
 			r := httptest.NewRequest(http.MethodGet, tt.endpoint, nil)
 			w := httptest.NewRecorder()
@@ -386,7 +386,7 @@ func TestStaticServing(t *testing.T) {
 	t.Chdir(tmpDir)
 
 	t.Run("dev mode serves files directly from disk", func(t *testing.T) {
-		handler := server.New(st, nil, true).Handler()
+		handler := server.New(st, nil, nil, true).Handler()
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		w := httptest.NewRecorder()
 
@@ -401,7 +401,7 @@ func TestStaticServing(t *testing.T) {
 	})
 
 	t.Run("production mode serves embedded assets instead of disk", func(t *testing.T) {
-		handler := server.New(st, nil, false).Handler()
+		handler := server.New(st, nil, nil, false).Handler()
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		w := httptest.NewRecorder()
 
@@ -420,7 +420,7 @@ func TestDownloadZip(t *testing.T) {
 	baseTime := time.Date(2026, 12, 8, 12, 0, 0, 0, time.Local)
 	st, fixtures := testutil.SetupTestStorage(t, baseTime)
 
-	srv := server.New(st, nil, false)
+	srv := server.New(st, nil, nil, false)
 	handler := srv.Handler()
 
 	newZipReq := func(paths ...string) *http.Request {

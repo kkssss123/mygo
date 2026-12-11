@@ -94,7 +94,7 @@ func (m *Manager) Verify(pw string) error {
 	}
 
 	if err := bcrypt.CompareHashAndPassword(hash, []byte(pw)); err != nil {
-		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) || errors.Is(err, bcrypt.ErrPasswordTooLong) {
 			return ErrInvalidPassword
 		}
 		return fmt.Errorf("compare password: %w", err)

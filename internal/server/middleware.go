@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -62,6 +64,28 @@ func setRequestPaths(r *http.Request, paths []string) {
 	}
 }
 
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			if candidate := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(candidate) != nil {
+				return candidate
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+			return xri
+		}
+	}
+
+	return host
+}
+
 func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +113,7 @@ func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler
 				"protocol", r.Proto,
 				"status", sr.status,
 				"duration_ms", float64(time.Since(start)) / float64(time.Millisecond),
-				"remote", r.RemoteAddr,
+				"remote", clientIP(r),
 			}
 			if len(*pathsPtr) != 0 {
 				attrs = append(attrs, "paths", *pathsPtr)
@@ -118,7 +142,7 @@ func recoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 						"error", err,
 						"method", r.Method,
 						"path", r.URL.RequestURI(),
-						"remote", r.RemoteAddr,
+						"remote", clientIP(r),
 						"stack", string(debug.Stack()),
 					)
 					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
