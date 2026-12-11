@@ -31,6 +31,18 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "reset-password" {
+		cfg, err := config.Load(args[1:])
+		if err != nil {
+			return err
+		}
+		if err := auth.Reset(cfg.AuthPath); err != nil {
+			return err
+		}
+		fmt.Printf("Password reset complete (%s).\nRestart the server and open the web UI to set a new password.\n", cfg.AuthPath)
+		return nil
+	}
+
 	cfg, err := config.Load(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {

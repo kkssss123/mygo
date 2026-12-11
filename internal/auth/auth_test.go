@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -283,4 +284,45 @@ func TestConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestReset(t *testing.T) {
+	t.Run("removes existing auth file and resets initialization state", func(t *testing.T) {
+		authPath := filepath.Join(t.TempDir(), "mygo", ".auth")
+		mgr, err := auth.Load(authPath, time.Hour)
+		if err != nil {
+			t.Fatalf("Load() failed: %v", err)
+		}
+		if err := mgr.Setup("password-123"); err != nil {
+			t.Fatalf("Setup() failed: %v", err)
+		}
+
+		if err := auth.Reset(authPath); err != nil {
+			t.Fatalf("Reset() failed: %v", err)
+		}
+		if _, err := os.Stat(authPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected auth file to be removed, stat err = %v", err)
+		}
+
+		reloaded, err := auth.Load(authPath, time.Hour)
+		if err != nil {
+			t.Fatalf("reload Load() failed: %v", err)
+		}
+		if reloaded.IsInitialized() {
+			t.Error("expected reloaded manager to be uninitialized after Reset")
+		}
+	})
+
+	t.Run("succeeds when auth file does not exist", func(t *testing.T) {
+		authPath := filepath.Join(t.TempDir(), "missing", ".auth")
+		if err := auth.Reset(authPath); err != nil {
+			t.Errorf("Reset() on missing file = %v, want nil", err)
+		}
+	})
+
+	t.Run("returns error when path is empty", func(t *testing.T) {
+		if err := auth.Reset(""); err == nil {
+			t.Error(`Reset("") = nil, want error`)
+		}
+	})
 }
