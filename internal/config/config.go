@@ -1,12 +1,14 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 )
 
 var Version = "dev"
@@ -14,6 +16,8 @@ var Version = "dev"
 type Config struct {
 	RootDir      string
 	LogPath      string
+	AuthPath     string
+	SessionTTL   time.Duration
 	Host         string
 	Port         int
 	PublicURL    string
@@ -27,6 +31,14 @@ func Load(args []string) (Config, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return Config{}, err
+	}
+
+	ttl := 24 * time.Hour
+	if v := os.Getenv("MYGO_SESSION_TTL"); v != "" {
+		ttl, err = time.ParseDuration(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid MYGO_SESSION_TTL: %w", err)
+		}
 	}
 
 	port := 8080
@@ -49,6 +61,8 @@ func Load(args []string) (Config, error) {
 	fs := flag.NewFlagSet("MyGo", flag.ContinueOnError)
 	fs.StringVar(&cfg.RootDir, "root", os.Getenv("MYGO_ROOT_DIR"), "root directory (env: MYGO_ROOT_DIR)")
 	fs.StringVar(&cfg.LogPath, "log", os.Getenv("MYGO_LOG_FILE"), "log file path (env: MYGO_LOG_FILE)")
+	fs.StringVar(&cfg.AuthPath, "auth", os.Getenv("MYGO_AUTH_FILE"), "auth file path (env: MYGO_AUTH_FILE)")
+	fs.DurationVar(&cfg.SessionTTL, "session-ttl", ttl, "session TTL (e.g. 1h30m, 72h) (env: MYGO_SESSION_TTL)")
 	fs.StringVar(&cfg.Host, "host", os.Getenv("MYGO_HOST"), "bind host (env: MYGO_HOST)")
 	fs.IntVar(&cfg.Port, "port", port, "server port (env: MYGO_PORT)")
 	fs.StringVar(&cfg.PublicURL, "public-url", os.Getenv("MYGO_PUBLIC_URL"), "public URL for QR/console (env: MYGO_PUBLIC_URL)")
@@ -81,12 +95,22 @@ func Load(args []string) (Config, error) {
 		cfg.LogPath = filepath.Join(cwd, cfg.LogPath)
 	}
 
+	if cfg.AuthPath == "" {
+		cfg.AuthPath = filepath.Join(filepath.Dir(cfg.LogPath), ".auth")
+	} else if !filepath.IsAbs(cfg.AuthPath) {
+		cfg.AuthPath = filepath.Join(cwd, cfg.AuthPath)
+	}
+
+	if cfg.SessionTTL <= 0 {
+		return Config{}, errors.New("session-ttl must be positive")
+	}
+
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return Config{}, fmt.Errorf("invalid port: %d", cfg.Port)
 	}
 
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
-		return Config{}, fmt.Errorf("both tls-cert and tls-key must be empty or provided")
+		return Config{}, errors.New("both tls-cert and tls-key must be empty or provided")
 	}
 
 	if cfg.PublicURL != "" {
@@ -95,7 +119,7 @@ func Load(args []string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid public-url %q: must include scheme and host (e.g. http://192.168.0.1:8080)", cfg.PublicURL)
 		}
 		if cfg.TLSCert != "" && u.Scheme != "https" {
-			return Config{}, fmt.Errorf("public-url must use https scheme when TLS is enabled")
+			return Config{}, errors.New("public-url must use https scheme when TLS is enabled")
 		}
 	}
 
