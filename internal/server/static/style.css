@@ -10,6 +10,8 @@
   --folder: #e3a52f;
   --file: #8a9db6;
   --error: #c42b38;
+  --success: #1e8e3e;
+  --warn: #b45309;
   --c-pdf: #d93838;
   --c-epub: #4a4fd6;
   --c-text: #0e9a97;
@@ -39,6 +41,8 @@
   --folder: #d9a441;
   --file: #6f85a3;
   --error: #ff7b86;
+  --success: #4cc26a;
+  --warn: #f0b44c;
   --c-pdf: #ef5b5b;
   --c-epub: #7479f0;
   --c-text: #2bbdb9;
@@ -59,6 +63,8 @@
     --folder: #d9a441;
     --file: #6f85a3;
     --error: #ff7b86;
+    --success: #4cc26a;
+    --warn: #f0b44c;
     --c-pdf: #ef5b5b;
     --c-epub: #7479f0;
     --c-text: #2bbdb9;
@@ -146,9 +152,11 @@ body {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--accent);
+  color: var(--muted);
   font: inherit;
+  text-decoration: none;
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 .crumb:active { background: var(--press); }
 .crumb.is-current {
@@ -158,6 +166,8 @@ body {
   padding: 0 6px;
   color: var(--text);
   font-weight: 600;
+  cursor: default;
+  pointer-events: none;
 }
 .crumb-sep {
   flex: none;
@@ -638,7 +648,8 @@ html.select-mode main { padding-bottom: calc(84px + env(safe-area-inset-bottom, 
   .btn-up:not(:disabled):hover { background: var(--press); }
   .crumb:not(.is-current):hover {
     background: var(--press);
-    text-decoration: underline;
+    color: var(--text);
+    text-decoration: none;
   }
   .entry { transition: background-color 0.12s ease; }
 }
@@ -1003,6 +1014,388 @@ html.select-mode .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px));
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 
+/* ---------- 인증 ---------- */
+/* 세션이 확인되기 전(auth-ok가 아닐 때)에는 탐색기 화면을 전혀 그리지 않는다. */
+html:not(.auth-ok) #main-bar,
+html:not(.auth-ok) #select-bar,
+html:not(.auth-ok) main,
+html:not(.auth-ok) #action-bar,
+html:not(.auth-ok) #viewer,
+html:not(.auth-ok) #pw-modal { display: none !important; }
+html.auth-ok #auth-screen { display: none !important; }
+.auth-screen {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px))
+           calc(24px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+}
+@media (min-width: 769px) {
+  .auth-screen { min-height: calc(100vh - 48px); }
+}
+/* 인증 화면 오른쪽 위 테마 전환 버튼 */
+.auth-theme {
+  position: absolute;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: max(8px, env(safe-area-inset-right, 0px));
+  color: var(--muted);
+}
+.auth-theme:active { background: var(--press); }
+@media (hover: hover) {
+  .auth-theme:hover { background: var(--press); color: var(--text); }
+}
+/* 화면에는 숨기고 스크린리더에만 읽히는 글자 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.auth-card {
+  width: 100%;
+  max-width: 360px;
+}
+.auth-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+}
+.auth-brand img { border-radius: 14px; }
+.auth-brand h1 { margin: 0; font-size: 22px; }
+.auth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.auth-title { margin: 0; font-size: 18px; }
+.auth-help, .auth-notice {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.auth-panel > .auth-help:only-child { text-align: center; }
+.auth-help .spinner { display: inline-block; vertical-align: -2px; color: var(--accent); }
+.auth-notice {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text);
+}
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.auth-input {
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 16px 미만이면 iOS가 포커스 시 화면을 확대한다 */
+  -webkit-appearance: none;
+  appearance: none;
+}
+.auth-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.auth-error {
+  margin: 0;
+  color: var(--error);
+  font-size: 14px;
+}
+/* 한국어 안내 문구가 어절 중간에서 끊기지 않게 한다. */
+.auth-help, .auth-notice, .auth-error, .pw-rules, .pw-match { word-break: keep-all; overflow-wrap: anywhere; }
+/* 비밀번호 표시/숨김 토글: 입력창 안쪽 오른쪽 */
+.pw-wrap {
+  position: relative;
+  display: flex;
+}
+.pw-wrap > .auth-input {
+  flex: 1;
+  min-width: 0;
+  padding-right: 52px; /* 토글 버튼(44px) + 여백만큼 비워 긴 비밀번호와 겹치지 않게 한다 */
+}
+.auth-input::-ms-reveal, .auth-input::-ms-clear { display: none; } /* Edge 기본 눈 아이콘과 중복 방지 */
+.pw-toggle {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0 9px 9px 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pw-toggle[aria-pressed="true"] { color: var(--accent); }
+.pw-toggle:active { background: var(--press); }
+@media (hover: hover) {
+  .pw-toggle:hover { color: var(--text); }
+}
+/* 실시간 조건 체크리스트 */
+.pw-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pw-rules li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pw-rule-icon {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.pw-rules li.is-ok { color: var(--success); }
+.pw-rules li.is-bad { color: var(--warn); }
+.pw-rules li.is-ok .pw-rule-icon { background: currentColor; }
+.pw-rules li.is-ok .pw-rule-icon::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 1px;
+  width: 3px;
+  height: 6px;
+  border-right: 1.5px solid var(--surface);
+  border-bottom: 1.5px solid var(--surface);
+  transform: rotate(45deg);
+}
+.pw-bytes { font-variant-numeric: tabular-nums; opacity: 0.85; }
+.pw-match {
+  margin: -6px 0 0;
+  font-size: 13px;
+}
+.pw-match.is-bad { color: var(--warn); }
+/* 입력창 테두리로 상태 표시(포커스 색보다 우선) */
+.auth-input.is-ok, .auth-input.is-ok:focus { border-color: var(--success); }
+.auth-input.is-bad, .auth-input.is-bad:focus { border-color: var(--warn); }
+.auth-submit, .auth-cancel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.auth-submit { background: var(--accent); color: var(--surface); }
+.auth-cancel { background: var(--press); color: var(--text); }
+.auth-submit:disabled, .auth-cancel:disabled { opacity: 0.5; cursor: default; }
+.auth-submit:not(:disabled):active, .auth-cancel:not(:disabled):active { opacity: 0.85; }
+.auth-panel [aria-busy="true"], .auth-panel[aria-busy="true"] .auth-submit { cursor: progress; }
+/* 옵션 메뉴 구분선 */
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+/* 비밀번호 변경 모달 */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+}
+.modal-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 380px;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+.modal-actions {
+  display: flex;
+  gap: 8px;
+}
+.modal-actions > * { flex: 1; }
+
+/* ---------- 데스크톱 레이아웃 (769px 이상) ----------
+   인증 화면은 기존 컴팩트 카드(body 720px, 카드 360px)를 그대로 쓰고,
+   세션 확인 후(html.auth-ok)에만 탐색기 컨테이너를 960px로 넓힌다.
+   선택자에 html.auth-ok를 붙여 앞쪽의 기본/데스크톱 규칙보다 우선순위를 높인다. */
+@media (min-width: 769px) {
+  html.auth-ok body {
+    max-width: 960px;
+    margin: 32px auto;
+    min-height: calc(100vh - 64px);
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 32px rgba(15, 23, 42, 0.08);
+  }
+  :root[data-theme="dark"].auth-ok body { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 32px rgba(0, 0, 0, 0.45); }
+  html.auth-ok .bar { top: 0; gap: 8px; padding-left: 16px; padding-right: 16px; border-radius: 14px 14px 0 0; }
+  html.auth-ok .path { padding-right: 12px; font-size: 16px; }
+  html.auth-ok .sort-bar { padding: 10px 20px; }
+  html.auth-ok .search-bar {
+    padding-left: max(20px, calc((100% - 960px) / 2 + 20px));
+    padding-right: max(16px, calc((100% - 960px) / 2 + 16px));
+  }
+  html.auth-ok .search-input { height: 42px; }
+  html.auth-ok .action-bar { padding-left: 20px; padding-right: 20px; }
+  html.auth-ok .action-download { max-width: 960px; }
+  html.auth-ok .list { border-radius: 0 0 14px 14px; }
+
+  /* 행: 이름(가변) | 수정일시(140px) | 크기(80px) | 화살표 */
+  html.auth-ok .entry {
+    gap: 16px;
+    min-height: 52px;
+    padding: 0 20px;
+    transition: background-color 0.18s ease;
+  }
+  html.auth-ok .entry:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  html.auth-ok .entry:active { background: var(--press); }
+  html.auth-ok .info {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 16px;
+    row-gap: 0;
+    padding: 6px 0;
+  }
+  html.auth-ok .info > .name { grid-column: 1; grid-row: 1; }
+  html.auth-ok .info > .sub-path { grid-column: 1; grid-row: 2; text-overflow: ellipsis; }
+  html.auth-ok .info > .meta {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    display: grid;
+    grid-template-columns: 140px 80px;
+    column-gap: 16px;
+    font-size: 13px;
+  }
+  html.auth-ok .meta-time { grid-column: 1; min-width: 140px; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+  html.auth-ok .meta-size { grid-column: 2; min-width: 80px; margin-left: 0; text-align: right; }
+  /* 파일 행에도 화살표 자리를 남겨 폴더와 열이 맞게 한다. */
+  html.auth-ok .entry.is-file::after {
+    content: "";
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-top: 2px solid transparent;
+    border-right: 2px solid transparent;
+  }
+  html.auth-ok .is-selecting .entry.is-file::after { display: none; }
+  html.auth-ok .entry.is-dir::after { transition: transform 0.18s ease, border-color 0.18s ease; }
+  html.auth-ok .entry.is-dir:hover::after { border-color: var(--accent); transform: translateX(2px) rotate(45deg); }
+  .modal-card { max-width: 420px; }
+}
+/* 시스템 다크 모드(data-theme 미지정): 앞쪽 :root:not([data-theme]) body 규칙보다 우선하게 한다. */
+@media (min-width: 769px) and (prefers-color-scheme: dark) {
+  :root:not([data-theme]).auth-ok body { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 32px rgba(0, 0, 0, 0.45); }
+}
+/* ---------- PC 뷰어: 세로로 긴 이미지의 위쪽이 상단바에 가려지는 문제 ----------
+   .slide는 상단바(absolute) 뒤까지 뷰어 전체를 덮는다. 이미지가 그 전체 높이에 맞춰지고
+   가운데 정렬되므로 위쪽 한 줄이 상단바 아래에 숨었다. 상단바 높이만큼 위를 비우고,
+   align-items: center 대신 이미지의 margin: auto로 가운데 정렬해 넘쳐도 위쪽이 잘리지 않게 한다.
+   모바일/터치 기기는 기존 동작(바 숨김 시 전체 화면 이미지)을 유지한다. */
+@media (min-width: 769px) and (pointer: fine) {
+  .slide:not(.is-text):not(.is-video):not(.is-vertical) {
+    align-items: flex-start;
+    padding-top: calc(var(--bar-h) + env(safe-area-inset-top, 0px));
+  }
+  .viewer.is-chrome-hidden .slide:not(.is-text):not(.is-video):not(.is-vertical) { padding-top: 0; }
+  .slide:not(.is-text):not(.is-vertical) img {
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    max-height: 100%;
+    margin: auto;
+    object-fit: contain;
+  }
+  .slide.is-spread img { margin: 0; }
+}
+/* ---------- PC 헤더 우측 액션 (769px 이상) ----------
+   검색(아이콘) · 선택 · 테마(아이콘)를 헤더에 직접 두고, 비밀번호 변경/로그아웃은 ⋮ 메뉴에 둔다.
+   모바일에서는 .hdr-action을 숨기고 기존 [검색][⋮] 구성을 그대로 쓴다. */
+.hdr-action { display: none; }
+@media (min-width: 769px) {
+  html.auth-ok #main-bar { gap: 4px; }
+  html.auth-ok .hdr-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 14px;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  html.auth-ok .hdr-action.hdr-labeled { width: auto; padding: 0 10px; }
+  html.auth-ok #search-toggle,
+  html.auth-ok #list-menu-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  html.auth-ok .hdr-action:hover,
+  html.auth-ok #list-menu-btn:hover { background: var(--press); }
+  html.auth-ok .hdr-action:active { background: var(--press); }
+  html.auth-ok #search-toggle.is-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+  /* 드롭다운에는 계정 액션(비밀번호 변경, 로그아웃)만 남긴다 */
+  html.auth-ok #list-select,
+  html.auth-ok #list-theme,
+  html.auth-ok #list-menu .menu-sep { display: none; }
+  /* 브레드크럼은 남는 폭을 모두 쓰고 버튼과 겹치지 않는다 */
+  html.auth-ok #current-path { flex: 1 1 0; min-width: 0; overflow-x: auto; white-space: nowrap; }
+}
 /* ---------- 모션 최소화 ---------- */
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

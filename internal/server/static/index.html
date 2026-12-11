@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" class="auth-pending">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -14,26 +14,108 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- 인증 화면: 세션이 확인되기 전까지 탐색기 대신 보인다 -->
+  <section id="auth-screen" class="auth-screen" aria-live="polite">
+    <!-- 로그인 전에도 테마를 바꿀 수 있다(.theme-toggle은 탐색기 메뉴와 같은 동작) -->
+    <button id="auth-theme" class="viewer-btn auth-theme theme-toggle" type="button">
+      <svg class="theme-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      <span class="theme-label sr-only"></span>
+    </button>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/apple-touch-icon.png" alt="" width="56" height="56">
+        <h1>MyGo</h1>
+      </div>
 
+      <div id="auth-pending" class="auth-panel">
+        <p class="auth-help"><span class="spinner" aria-hidden="true"></span> 확인 중...</p>
+      </div>
+
+      <div id="auth-offline" class="auth-panel" hidden>
+        <p class="auth-help">서버에 연결하지 못했습니다.</p>
+        <button id="auth-retry" class="auth-submit" type="button">다시 시도</button>
+      </div>
+
+      <form id="setup-form" class="auth-panel" novalidate hidden>
+        <h2 class="auth-title">비밀번호 설정</h2>
+        <p class="auth-help">처음 사용하기 전에 접속 비밀번호를 정해 주세요.</p>
+        <input type="text" name="username" value="MyGo" autocomplete="username" hidden>
+        <label class="auth-field">
+          <span>비밀번호</span>
+          <span class="pw-wrap">
+            <input id="setup-password" class="auth-input" type="password" autocomplete="new-password" minlength="8" required>
+            <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="setup-password"></button>
+          </span>
+        </label>
+        <ul class="pw-rules" data-for="setup-password" aria-live="polite" hidden>
+          <li data-rule="len"><span class="pw-rule-icon" aria-hidden="true"></span>최소 8자 이상</li>
+          <li data-rule="bytes"><span class="pw-rule-icon" aria-hidden="true"></span>최대 72바이트 이하 <span class="pw-bytes">0 / 72 bytes</span></li>
+        </ul>
+        <label class="auth-field">
+          <span>비밀번호 확인</span>
+          <span class="pw-wrap">
+            <input id="setup-confirm" class="auth-input" type="password" autocomplete="new-password" minlength="8" required>
+            <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="setup-confirm"></button>
+          </span>
+        </label>
+        <p class="pw-match" aria-live="polite" hidden></p>
+        <p class="auth-error" role="alert" hidden></p>
+        <button class="auth-submit" type="submit">설정하고 시작하기</button>
+      </form>
+
+      <form id="login-form" class="auth-panel" novalidate hidden>
+        <h2 class="auth-title">로그인</h2>
+        <p class="auth-notice" role="status" hidden></p>
+        <input type="text" name="username" value="MyGo" autocomplete="username" hidden>
+        <label class="auth-field">
+          <span>비밀번호</span>
+          <span class="pw-wrap">
+            <input id="login-password" class="auth-input" type="password" autocomplete="current-password" enterkeyhint="go" required>
+            <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="login-password"></button>
+          </span>
+        </label>
+        <p class="auth-error" role="alert" hidden></p>
+        <button class="auth-submit" type="submit">로그인</button>
+      </form>
+    </div>
+  </section>
   <header id="main-bar" class="bar">
     <button id="btn-up" class="btn-up" type="button" aria-label="홈으로 이동">
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M10 20v-6h4v6"/></svg>
     </button>
     <nav id="current-path" class="path" aria-label="현재 경로"></nav>
-    <button id="search-toggle" class="viewer-btn search-toggle" type="button" aria-label="검색" aria-controls="search-form" aria-expanded="false">
+    <button id="search-toggle" class="viewer-btn search-toggle" type="button" title="검색" aria-label="검색" aria-controls="search-form" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+    </button>
+    <!-- PC 전용 헤더 버튼(모바일에서는 CSS로 숨김, 기능은 ⋮ 메뉴 항목과 동일) -->
+    <button id="hdr-select" class="viewer-btn hdr-action hdr-labeled" type="button" title="파일 선택" aria-label="파일 선택">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12.5l3 3 5-6"/></svg>
+      <span>선택</span>
+    </button>
+    <button id="hdr-theme" class="viewer-btn hdr-action theme-toggle" type="button">
+      <svg class="theme-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      <span class="theme-label sr-only"></span>
     </button>
     <button id="list-menu-btn" class="viewer-btn" type="button" aria-label="옵션" aria-haspopup="menu" aria-expanded="false">
       <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
     </button>
     <div id="list-menu" class="viewer-menu" role="menu" hidden>
-      <button id="list-select" class="viewer-menu-item" type="button" role="menuitem">
+      <button id="list-select" class="viewer-menu-item" type="button" title="파일 선택" role="menuitem">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12.5l3 3 5-6"/></svg>
         <span>파일 선택</span>
       </button>
-      <button id="list-theme" class="viewer-menu-item theme-toggle" type="button" role="menuitem">
+      <button id="list-theme" class="viewer-menu-item theme-toggle" type="button" title="테마 전환" role="menuitem">
         <svg class="theme-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
         <span class="theme-label"></span>
+      </button>
+      <div class="menu-sep" role="separator"></div>
+      <button id="list-change-pw" class="viewer-menu-item" type="button" title="비밀번호 변경" role="menuitem">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        <span>비밀번호 변경</span>
+      </button>
+      <button id="list-logout" class="viewer-menu-item" type="button" title="로그아웃" role="menuitem">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16l-4-4 4-4"/><path d="M6 12h10"/></svg>
+        <span>로그아웃</span>
       </button>
     </div>
   </header>
@@ -131,6 +213,45 @@
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
       </button>
     </div>
+  </div>
+  <!-- 비밀번호 변경 모달 -->
+  <div id="pw-modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close></div>
+    <form id="pw-form" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pw-title" novalidate>
+      <h2 id="pw-title" class="auth-title">비밀번호 변경</h2>
+      <input type="text" name="username" value="MyGo" autocomplete="username" hidden>
+      <label class="auth-field">
+        <span>현재 비밀번호</span>
+        <span class="pw-wrap">
+          <input id="pw-current" class="auth-input" type="password" autocomplete="current-password" required>
+          <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="pw-current"></button>
+        </span>
+      </label>
+      <label class="auth-field">
+        <span>새 비밀번호</span>
+        <span class="pw-wrap">
+          <input id="pw-new" class="auth-input" type="password" autocomplete="new-password" minlength="8" required>
+          <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="pw-new"></button>
+        </span>
+      </label>
+      <ul class="pw-rules" data-for="pw-new" aria-live="polite" hidden>
+        <li data-rule="len"><span class="pw-rule-icon" aria-hidden="true"></span>최소 8자 이상</li>
+        <li data-rule="bytes"><span class="pw-rule-icon" aria-hidden="true"></span>최대 72바이트 이하 <span class="pw-bytes">0 / 72 bytes</span></li>
+      </ul>
+      <label class="auth-field">
+        <span>새 비밀번호 확인</span>
+        <span class="pw-wrap">
+          <input id="pw-confirm" class="auth-input" type="password" autocomplete="new-password" minlength="8" required>
+          <button class="pw-toggle" type="button" aria-label="비밀번호 표시" aria-pressed="false" aria-controls="pw-confirm"></button>
+        </span>
+      </label>
+      <p class="pw-match" aria-live="polite" hidden></p>
+      <p class="auth-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button class="auth-cancel" type="button" data-close>취소</button>
+        <button class="auth-submit" type="submit">변경</button>
+      </div>
+    </form>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="app.js" defer></script>
