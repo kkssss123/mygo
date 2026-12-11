@@ -49,13 +49,13 @@ func run(args []string) error {
 	}
 	defer closeLog()
 
-	srv, closeRoot, err := setupServer(cfg, logger)
+	srv, authMgr, closeRoot, err := setupServer(cfg, logger)
 	if err != nil {
 		return err
 	}
 	defer closeRoot()
 
-	return serveAndWait(cfg, logger, srv)
+	return serveAndWait(cfg, logger, srv, authMgr)
 }
 
 func setupLogger(logPath string) (*slog.Logger, func() error, error) {
@@ -71,15 +71,15 @@ func setupLogger(logPath string) (*slog.Logger, func() error, error) {
 	return server.NewLogger(os.Stdout, logFile), logFile.Close, nil
 }
 
-func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, func() error, error) {
+func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, *auth.Manager, func() error, error) {
 	authMgr, err := auth.Load(cfg.AuthPath, cfg.SessionTTL)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load auth: %w", err)
+		return nil, nil, nil, fmt.Errorf("load auth: %w", err)
 	}
 
 	root, err := os.OpenRoot(cfg.RootDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open %q: %w", cfg.RootDir, err)
+		return nil, nil, nil, fmt.Errorf("open %q: %w", cfg.RootDir, err)
 	}
 
 	st := storage.New(root.FS())
@@ -97,7 +97,7 @@ func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, func() e
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
-	return srv, root.Close, nil
+	return srv, authMgr, root.Close, nil
 }
 
 type deadlineListener struct {
@@ -128,7 +128,7 @@ func (c *deadlineConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) error {
+func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server, authMgr *auth.Manager) error {
 	lc := net.ListenConfig{
 		KeepAlive: 30 * time.Second,
 	}
@@ -147,7 +147,7 @@ func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) erro
 		"addr", srv.Addr,
 		"log_file", cfg.LogPath,
 	)
-	printURL(cfg, srv.Addr)
+	printURL(cfg, srv.Addr, authMgr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -183,13 +183,23 @@ func serveAndWait(cfg config.Config, logger *slog.Logger, srv *http.Server) erro
 	return nil
 }
 
-func printURL(cfg config.Config, addr string) {
+func printURL(cfg config.Config, addr string, authMgr *auth.Manager) {
 	urls := resolveAccessURLs(cfg)
+
+	authStatus := "disabled"
+	if authMgr != nil {
+		if authMgr.IsInitialized() {
+			authStatus = fmt.Sprintf("enabled (initialized, session TTL: %s)", cfg.SessionTTL)
+		} else {
+			authStatus = "enabled (setup required — open browser to set password)"
+		}
+	}
 
 	fmt.Printf("\n  MyGo %s\n", config.Version)
 	fmt.Printf("  Listen:  %s\n", addr)
 	fmt.Printf("  Log:     %s\n", cfg.LogPath)
-	fmt.Printf("  Local:   %s\n", urls[0])
+	fmt.Printf("  Auth:    %s\n", authStatus)
+	fmt.Printf("\n  Local:   %s\n", urls[0])
 	for _, u := range urls[1:] {
 		fmt.Printf("  Network: %s\n", u)
 	}

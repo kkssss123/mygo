@@ -87,17 +87,14 @@ func (s *Server) setupAuth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.auth.Setup(req.Password); err != nil {
-		switch {
-		case errors.Is(err, auth.ErrAlreadyInitialized):
-			http.Error(w, "Already Initialized", http.StatusConflict)
-		case errors.Is(err, auth.ErrWeakPassword):
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		default:
-			setRequestError(r, err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		}
+		translateAuthError(w, r, err)
 		return
 	}
+
+	s.logger.Info("auth password initialized",
+		"event", "auth_setup",
+		"remote", clientIP(r),
+	)
 
 	token, exp := s.auth.CreateSession()
 	setSessionCookie(w, r, token, exp)
@@ -120,15 +117,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.auth.Verify(req.Password); err != nil {
-		switch {
-		case errors.Is(err, auth.ErrNotInitialized):
-			http.Error(w, "Not Initialized", http.StatusConflict)
-		case errors.Is(err, auth.ErrInvalidPassword):
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		default:
-			setRequestError(r, err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		}
+		translateAuthError(w, r, err)
 		return
 	}
 
@@ -167,19 +156,32 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.auth.ChangePassword(req.CurrentPassword, req.NewPassword); err != nil {
-		switch {
-		case errors.Is(err, auth.ErrInvalidPassword):
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		case errors.Is(err, auth.ErrWeakPassword):
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		default:
-			setRequestError(r, err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		}
+		translateAuthError(w, r, err)
 		return
 	}
+
+	s.logger.Info("auth password changed",
+		"event", "auth_password_changed",
+		"remote", clientIP(r),
+	)
 
 	token, exp := s.auth.CreateSession()
 	setSessionCookie(w, r, token, exp)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func translateAuthError(w http.ResponseWriter, r *http.Request, err error) {
+	setRequestError(r, err)
+	switch {
+	case errors.Is(err, auth.ErrAlreadyInitialized):
+		http.Error(w, "Already Initialized", http.StatusConflict)
+	case errors.Is(err, auth.ErrNotInitialized):
+		http.Error(w, "Not Initialized", http.StatusConflict)
+	case errors.Is(err, auth.ErrInvalidPassword):
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	case errors.Is(err, auth.ErrWeakPassword):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	default:
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	}
 }
