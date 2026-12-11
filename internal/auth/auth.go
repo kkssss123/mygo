@@ -20,6 +20,19 @@ var (
 	ErrWeakPassword       = errors.New("password does not meet requirements")
 )
 
+func Reset(filePath string) error {
+	if filePath == "" {
+		return errors.New("auth file path is required")
+	}
+	if err := os.Remove(filePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("remove auth file: %w", err)
+	}
+	return nil
+}
+
 type Manager struct {
 	mu           sync.RWMutex
 	filePath     string

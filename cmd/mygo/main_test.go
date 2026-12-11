@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,4 +92,64 @@ func TestRun_VersionFlag(t *testing.T) {
 	if err := run([]string{"-version"}); err != nil {
 		t.Fatalf("expected nil error for -version flag, got: %v", err)
 	}
+}
+
+func TestRun_ResetPassword(t *testing.T) {
+	t.Run("removes auth file specified by -auth flag", func(t *testing.T) {
+		authPath := filepath.Join(t.TempDir(), ".auth")
+		if err := os.WriteFile(authPath, []byte("$2a$10$dummyhashvalue"), 0600); err != nil {
+			t.Fatalf("failed to write dummy auth file: %v", err)
+		}
+
+		if err := run([]string{"reset-password", "-auth", authPath}); err != nil {
+			t.Fatalf("run(reset-password) failed: %v", err)
+		}
+		if _, err := os.Stat(authPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected auth file to be removed, stat err = %v", err)
+		}
+	})
+
+	t.Run("derives default .auth path from -log flag", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath := filepath.Join(dir, "mygo.log")
+		authPath := filepath.Join(dir, ".auth")
+		if err := os.WriteFile(authPath, []byte("$2a$10$dummyhashvalue"), 0600); err != nil {
+			t.Fatalf("failed to write dummy auth file: %v", err)
+		}
+
+		if err := run([]string{"reset-password", "-log", logPath}); err != nil {
+			t.Fatalf("run(reset-password -log) failed: %v", err)
+		}
+		if _, err := os.Stat(authPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected derived auth file to be removed, stat err = %v", err)
+		}
+	})
+
+	t.Run("uses MYGO_AUTH_FILE environment variable", func(t *testing.T) {
+		authPath := filepath.Join(t.TempDir(), "env.auth")
+		if err := os.WriteFile(authPath, []byte("$2a$10$dummyhashvalue"), 0600); err != nil {
+			t.Fatalf("failed to write dummy auth file: %v", err)
+		}
+		t.Setenv("MYGO_AUTH_FILE", authPath)
+
+		if err := run([]string{"reset-password"}); err != nil {
+			t.Fatalf("run(reset-password) with env failed: %v", err)
+		}
+		if _, err := os.Stat(authPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected env auth file to be removed, stat err = %v", err)
+		}
+	})
+
+	t.Run("succeeds when auth file does not exist", func(t *testing.T) {
+		authPath := filepath.Join(t.TempDir(), "nonexistent.auth")
+		if err := run([]string{"reset-password", "-auth", authPath}); err != nil {
+			t.Errorf("expected nil error when auth file is missing, got: %v", err)
+		}
+	})
+
+	t.Run("returns error on invalid flag", func(t *testing.T) {
+		if err := run([]string{"reset-password", "-unknown-flag"}); err == nil {
+			t.Error("expected error on unknown flag, got nil")
+		}
+	})
 }
