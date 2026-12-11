@@ -32,7 +32,7 @@ func TestLoggingMiddleware(t *testing.T) {
 		}
 
 		consoleOut := consoleBuf.String()
-		if !strings.Contains(consoleOut, `INFO:     127.0.0.1:54321 - "POST /api/items HTTP/1.1" 201 Created`) || !strings.Contains(consoleOut, "ms)") {
+		if !strings.Contains(consoleOut, `INFO:     127.0.0.1 - "POST /api/items HTTP/1.1" 201 Created`) || !strings.Contains(consoleOut, "ms)") {
 			t.Errorf("unexpected console output: %q", consoleOut)
 		}
 
@@ -90,7 +90,7 @@ func TestLoggingMiddleware(t *testing.T) {
 		handler.ServeHTTP(w, r)
 
 		consoleOut := consoleBuf.String()
-		if !strings.HasPrefix(consoleOut, `WARN:     127.0.0.1:54321 - "GET /secret HTTP/1.1" 403 Forbidden`) {
+		if !strings.HasPrefix(consoleOut, `WARN:     127.0.0.1 - "GET /secret HTTP/1.1" 403 Forbidden`) {
 			t.Errorf("unexpected console output: %q", consoleOut)
 		}
 		if strings.Contains(consoleOut, "permission denied") {
@@ -198,6 +198,48 @@ func TestLoggingMiddleware(t *testing.T) {
 			t.Errorf("unexpected JSON fields: %+v", entry)
 		}
 	})
+
+	t.Run("extracts real client IP from proxy headers only for loopback remotes", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		handler := loggingMiddleware(logger)(next)
+
+		w1 := httptest.NewRecorder()
+		r1 := httptest.NewRequest(http.MethodGet, "/api/entries", nil)
+		r1.RemoteAddr = "127.0.0.1:54321"
+		r1.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.5")
+		handler.ServeHTTP(w1, r1)
+
+		w2 := httptest.NewRecorder()
+		r2 := httptest.NewRequest(http.MethodGet, "/api/entries", nil)
+		r2.RemoteAddr = "198.51.100.10:43210"
+		r2.Header.Set("X-Forwarded-For", "1.1.1.1")
+		handler.ServeHTTP(w2, r2)
+
+		lines := strings.Split(strings.TrimSpace(fileBuf.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 JSON lines, got %d", len(lines))
+		}
+
+		var entry1, entry2 map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &entry1); err != nil {
+			t.Fatalf("unmarshal line 0: %v", err)
+		}
+		if err := json.Unmarshal([]byte(lines[1]), &entry2); err != nil {
+			t.Fatalf("unmarshal line 1: %v", err)
+		}
+
+		if entry1["remote"] != "203.0.113.5" {
+			t.Errorf("loopback proxy remote = %v, want %q", entry1["remote"], "203.0.113.5")
+		}
+		if entry2["remote"] != "198.51.100.10" {
+			t.Errorf("direct non-loopback remote = %v, want %q", entry2["remote"], "198.51.100.10")
+		}
+	})
 }
 
 func TestRecoveryMiddleware(t *testing.T) {
@@ -227,7 +269,7 @@ func TestRecoveryMiddleware(t *testing.T) {
 		if consoleLines[0] != "ERROR:    panic recovered: some panic" {
 			t.Errorf("consoleLines[0] = %q, want %q", consoleLines[0], "ERROR:    panic recovered: some panic")
 		}
-		if !strings.Contains(consoleLines[1], `ERROR:    127.0.0.1:54321 - "GET /api/entries?path=test HTTP/1.1" 500 Internal Server Error`) {
+		if !strings.Contains(consoleLines[1], `ERROR:    127.0.0.1 - "GET /api/entries?path=test HTTP/1.1" 500 Internal Server Error`) {
 			t.Errorf("consoleLines[1] = %q, unexpected log format", consoleLines[1])
 		}
 
@@ -242,6 +284,9 @@ func TestRecoveryMiddleware(t *testing.T) {
 		}
 		if errEntry["level"] != "ERROR" || errEntry["msg"] != "panic recovered" || errEntry["error"] != "some panic" {
 			t.Errorf("unexpected error JSON fields: %+v", errEntry)
+		}
+		if errEntry["remote"] != "127.0.0.1" {
+			t.Errorf("error JSON remote = %v, want %q", errEntry["remote"], "127.0.0.1")
 		}
 		if stack, ok := errEntry["stack"].(string); !ok || !strings.Contains(stack, "goroutine") {
 			t.Errorf("expected stack trace in error JSON, got %v", errEntry["stack"])
