@@ -167,6 +167,10 @@ func (m *Manager) saveLocked(hash []byte) error {
 		tmp.Close()
 		return fmt.Errorf("write temp auth file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("sync temp auth file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp auth file: %w", err)
 	}
