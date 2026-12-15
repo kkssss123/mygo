@@ -1246,12 +1246,13 @@ function isVerticalActive() {
 
 // ---------- 상단 툴바 표시 상태 (유일한 진입점) ----------
 // 탭 토글, 전체화면 진입/해제, 슬라이드 전환 모두 이 상태를 거친다.
-// 동영상은 탭 토글이 없어 숨기면 되돌릴 수 없으므로 항상 표시한다.
+// 동영상도 같은 상태를 쓴다. 커스텀 플레이어의 하단 컨트롤과 중앙 버튼은 applyToolbar()가 함께 맞춘다.
 let toolbarHidden = false;
 
 function applyToolbar() {
-    const hide = toolbarHidden && !isVideoActive();
+    const hide = toolbarHidden;
     viewer.classList.toggle("is-chrome-hidden", hide);
+    if (viewerSlide && viewerSlide._player) viewerSlide._player.setChromeHidden(hide);
     const bar = viewer.querySelector(".viewer-bar");
     if (bar) bar.setAttribute("aria-hidden", String(hide));
     if (hide) closeMenu();
@@ -1327,6 +1328,692 @@ function renderFallback(slide, entry, message = "이 파일은 미리보기가 �
     dl.download = entry.name;
     dl.innerHTML = DOWNLOAD_SVG + "<span>다운로드</span>";
     slide.append(msg, dl);
+}
+
+// ---------- 커스텀 비디오 플레이어 ----------
+// innerHTML은 아래 고정 SVG 상수에만 쓴다. 파일명·시간·배속 등 동적 텍스트는 textContent로만 넣는다.
+function vpSvg(inner, size = 22) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+        inner + "</svg>";
+}
+const VP_ICON = {
+    play: vpSvg('<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>'),
+    playBig: vpSvg('<path d="M7 4.5v15l12-7.5z" fill="currentColor"/>', 32),
+    pauseBig: vpSvg('<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>' +
+        '<rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>', 32),
+    pause: vpSvg('<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>' +
+        '<rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor"/>'),
+    volume: vpSvg('<path d="M4 9.5v5h4l5 4v-13l-5 4z" fill="currentColor"/>' +
+        '<path d="M16.5 8.5a5 5 0 010 7"/><path d="M19 6a8.5 8.5 0 010 12"/>'),
+    mute: vpSvg('<path d="M4 9.5v5h4l5 4v-13l-5 4z" fill="currentColor"/><path d="M17 9.5l5 5"/><path d="M22 9.5l-5 5"/>'),
+    fsEnter: vpSvg('<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>'),
+    fsExit: vpSvg('<path d="M9 4v5H4"/><path d="M15 4v5h5"/><path d="M9 20v-5H4"/><path d="M15 20v-5h5"/>'),
+};
+const VP_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const VP_HIDE_MS = 2500;
+const VP_DOUBLE_TAP_MS = 300;
+const VP_STATE_FLASH_MS = 550; // 중앙 재생/일시정지 피드백 애니메이션 길이(CSS와 맞춘다)
+const VP_MOVE_MIN_PX = 10; // 마우스가 이만큼 움직여야 UI를 다시 보인다.
+const VP_KEY = { volume: "viewer.video.volume", muted: "viewer.video.muted", rate: "viewer.video.rate" };
+
+function vpClamp(n, lo, hi) {
+    return Math.min(hi, Math.max(lo, n));
+}
+
+function vpFormat(sec, withHours) {
+    const s = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
+    const p = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return withHours ? `${p(h)}:${p(m)}:${p(s % 60)}` : `${p(m)}:${p(s % 60)}`;
+}
+
+function vpEl(tag, className) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    return el;
+}
+
+function vpButton(className, label) {
+    const b = vpEl("button", "vp-btn " + className);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    return b;
+}
+
+// 반환값: { root, dispose, togglePlay, seekBy, changeVolume, toggleMute, toggleFullscreen, cycleSpeed }
+// onFail: 재생할 수 없을 때 한 번만 호출된다(호출 전에 플레이어 자원은 모두 정리된다).
+function createVideoPlayer(entry, onFail) {
+    const ac = new AbortController();
+    const sig = { signal: ac.signal };
+    const timers = { hide: 0, tap: 0, hint: 0, left: 0, right: 0, state: 0 };
+    let disposed = false;
+    let failed = false;
+    // 재생을 시작했거나 시크바로 탐색한 적이 있는지. 슬라이드마다 새 플레이어가 만들어지므로 false로 시작한다.
+    // false인 동안 좌우 방향키는 탐색 대신 이전/다음 파일 이동에 쓴다.
+    let hasStartedPlayback = false;
+    let isIdle = false; // 하단 컨트롤/중앙 버튼이 숨겨진 상태(상단바와 같은 toolbarHidden을 따른다)
+    let autoHidden = false; // 자동 숨김으로 숨겼는지(사용자가 직접 숨긴 것과 구분)
+    let speedOpen = false;
+    let dragging = false;
+    let dragTime = 0;
+    let hoverControls = false;
+    let hoverBar = false;
+    let pointerType = "mouse";
+    let lastTap = { t: 0, zone: "" };
+
+    // ----- DOM -----
+    const root = vpEl("div", "vplayer is-paused is-loading");
+    root.tabIndex = -1;
+    const video = vpEl("video", "vp-video");
+    video.preload = "metadata";
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.controls = false;
+
+    const spinner = vpEl("div", "vp-spinner");
+    // 재생/일시정지가 바뀔 때만 잠깐 보였다 사라지는 피드백 전용 오버레이(클릭 불가).
+    const bigPlay = vpEl("div", "vp-bigplay");
+    bigPlay.setAttribute("aria-hidden", "true");
+    const rippleL = vpEl("div", "vp-ripple vp-ripple-left");
+    const rippleR = vpEl("div", "vp-ripple vp-ripple-right");
+    const hint = vpEl("div", "vp-hint");
+    hint.setAttribute("aria-live", "polite");
+
+    const controls = vpEl("div", "video-controls");
+    const seek = vpEl("div", "vp-seek");
+    seek.tabIndex = 0;
+    seek.setAttribute("role", "slider");
+    seek.setAttribute("aria-label", "재생 위치");
+    seek.setAttribute("aria-valuemin", "0");
+    seek.setAttribute("aria-valuenow", "0");
+    const track = vpEl("div", "vp-track");
+    const buffered = vpEl("div", "vp-buffered");
+    const progress = vpEl("div", "vp-progress");
+    const thumb = vpEl("div", "vp-thumb");
+    const tip = vpEl("div", "vp-tip");
+    tip.hidden = true;
+    track.append(buffered, progress, thumb);
+    seek.append(track, tip);
+
+    const row = vpEl("div", "vp-row");
+    const playBtn = vpButton("vp-play", "재생");
+    const timeEl = vpEl("span", "vp-time");
+    const spacer = vpEl("span", "vp-spacer");
+    const muteBtn = vpButton("vp-mute", "음소거");
+    const volume = vpEl("input", "vp-volume");
+    volume.type = "range";
+    volume.min = "0";
+    volume.max = "1";
+    volume.step = "0.05";
+    volume.setAttribute("aria-label", "볼륨");
+    const speedWrap = vpEl("div", "vp-speed-wrap");
+    const speedBtn = vpButton("vp-speed", "재생 속도");
+    speedBtn.setAttribute("aria-haspopup", "menu");
+    speedBtn.setAttribute("aria-expanded", "false");
+    const speedMenu = vpEl("div", "vp-speed-menu");
+    speedMenu.setAttribute("role", "menu");
+    speedMenu.hidden = true;
+    const speedItems = VP_SPEEDS.map((rate) => {
+        const el = vpEl("button", "vp-speed-item");
+        el.type = "button";
+        el.setAttribute("role", "menuitemradio");
+        el.setAttribute("aria-checked", "false");
+        const mark = vpEl("span", "vp-speed-check");
+        mark.setAttribute("aria-hidden", "true");
+        const label = vpEl("span", "vp-speed-label");
+        label.textContent = `${rate}x`;
+        el.append(mark, label);
+        speedMenu.append(el);
+        return { rate, el };
+    });
+    speedWrap.append(speedBtn, speedMenu);
+    const fsBtn = vpButton("vp-fs", "전체화면");
+    fsBtn.hidden = !(fullscreenSupported() || typeof video.webkitEnterFullscreen === "function");
+    row.append(playBtn, timeEl, spacer, muteBtn, volume, speedWrap, fsBtn);
+    controls.append(seek, row);
+    root.append(video, spinner, bigPlay, rippleL, rippleR, hint, controls);
+
+    // ----- 저장된 설정 복원 -----
+    const savedVol = parseFloat(loadPref(VP_KEY.volume, "1"));
+    video.volume = Number.isFinite(savedVol) ? vpClamp(savedVol, 0, 1) : 1;
+    video.muted = loadPref(VP_KEY.muted, "0") === "1";
+    const savedRate = parseFloat(loadPref(VP_KEY.rate, "1"));
+    const initialRate = VP_SPEEDS.includes(savedRate) ? savedRate : 1;
+    video.defaultPlaybackRate = initialRate;
+    video.playbackRate = initialRate;
+
+    // ----- 표시 갱신 -----
+    // applyToolbar()가 호출한다. 상단바와 같은 상태로 하단 컨트롤/중앙 버튼을 맞추고 자동 숨김 타이머를 다시 건다.
+    function setChromeHidden(hidden) {
+        if (disposed) return;
+        isIdle = hidden;
+        root.classList.toggle("is-idle", hidden);
+        clearTimeout(timers.hide);
+        timers.hide = 0;
+        if (hidden) closeSpeedMenu();
+        else if (!video.paused && !video.ended) timers.hide = setTimeout(maybeHide, VP_HIDE_MS);
+    }
+
+    // 사용자가 화면을 눌러 상단바/하단 컨트롤을 토글한다. 재생 상태는 바꾸지 않는다.
+    function toggleChromeUi() {
+        autoHidden = false;
+        toggleChrome();
+    }
+
+    // 영상 프레임 비율에 맞춰 래퍼 크기를 정한다(CSS의 --vp-ratio).
+    function updateRatio() {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+            root.style.setProperty("--vp-ratio", String(video.videoWidth / video.videoHeight));
+        }
+    }
+
+    function maybeHide() {
+        timers.hide = 0;
+        if (video.paused || video.ended) return;
+        if (dragging || hoverControls || hoverBar || speedOpen || !viewerMenu.hidden) {
+            timers.hide = setTimeout(maybeHide, VP_HIDE_MS);
+            return;
+        }
+        autoHidden = true;
+        setToolbarVisible(false);
+    }
+
+    function showControls() {
+        if (disposed) return;
+        autoHidden = false;
+        setToolbarVisible(true); // applyToolbar → setChromeHidden(false)가 자동 숨김 타이머를 다시 건다.
+    }
+
+    function useHours() {
+        return Number.isFinite(video.duration) && video.duration >= 3600;
+    }
+
+    function updateTime() {
+        const dur = Number.isFinite(video.duration) ? video.duration : 0;
+        const cur = dragging ? dragTime : video.currentTime;
+        const ratio = dur > 0 ? vpClamp(cur / dur, 0, 1) : 0;
+        const h = useHours();
+        timeEl.textContent = `${vpFormat(cur, h)} / ${vpFormat(dur, h)}`;
+        progress.style.width = `${ratio * 100}%`;
+        thumb.style.left = `${ratio * 100}%`;
+        seek.setAttribute("aria-valuemax", String(Math.floor(dur)));
+        seek.setAttribute("aria-valuenow", String(Math.floor(cur)));
+        seek.setAttribute("aria-valuetext", vpFormat(cur, h));
+    }
+
+    function renderBuffered() {
+        const dur = video.duration;
+        const ranges = video.buffered;
+        const n = Number.isFinite(dur) && dur > 0 ? ranges.length : 0;
+        while (buffered.childElementCount < n) buffered.append(vpEl("div", "vp-buf"));
+        while (buffered.childElementCount > n) buffered.lastElementChild.remove();
+        for (let i = 0; i < n; i++) {
+            const seg = buffered.children[i];
+            const start = vpClamp(ranges.start(i) / dur, 0, 1);
+            const end = vpClamp(ranges.end(i) / dur, 0, 1);
+            seg.style.left = `${start * 100}%`;
+            seg.style.width = `${Math.max(0, end - start) * 100}%`;
+        }
+    }
+
+    function updatePlayUi() {
+        const playing = !video.paused && !video.ended;
+        root.classList.toggle("is-playing", playing);
+        root.classList.toggle("is-paused", !playing);
+        playBtn.innerHTML = playing ? VP_ICON.pause : VP_ICON.play;
+        const label = playing ? "일시정지" : "재생";
+        playBtn.setAttribute("aria-label", label);
+        playBtn.title = label;
+    }
+
+    function updateVolumeUi() {
+        const silent = video.muted || video.volume === 0;
+        const v = silent ? 0 : video.volume;
+        muteBtn.innerHTML = silent ? VP_ICON.mute : VP_ICON.volume;
+        const label = silent ? "음소거 해제" : "음소거";
+        muteBtn.setAttribute("aria-label", label);
+        muteBtn.title = label;
+        volume.value = String(v);
+        volume.style.setProperty("--vp-fill", `${v * 100}%`);
+    }
+
+    function updateSpeedUi() {
+        speedBtn.textContent = `${video.playbackRate}x`;
+        speedItems.forEach(({ rate, el }) => {
+            const active = rate === video.playbackRate;
+            el.setAttribute("aria-checked", String(active));
+            el.classList.toggle("is-active", active);
+        });
+    }
+
+    function updateFsUi() {
+        const on = isFullscreen();
+        fsBtn.innerHTML = on ? VP_ICON.fsExit : VP_ICON.fsEnter;
+        const label = on ? "전체화면 해제" : "전체화면";
+        fsBtn.setAttribute("aria-label", label);
+        fsBtn.title = label;
+    }
+
+    function flashHint(text) {
+        hint.textContent = text;
+        hint.classList.add("show");
+        clearTimeout(timers.hint);
+        timers.hint = setTimeout(() => hint.classList.remove("show"), 900);
+    }
+
+    // 전환된 상태(재생 중이면 재생 아이콘, 멈추면 일시정지 아이콘)를 중앙에 한 번 보여 준다.
+    // 연속 호출 시에는 클래스를 지우고 리플로우 후 다시 붙여 처음부터 재생한다.
+    function flashPlayState(playing) {
+        bigPlay.innerHTML = playing ? VP_ICON.playBig : VP_ICON.pauseBig;
+        bigPlay.classList.remove("show");
+        void bigPlay.offsetWidth;
+        bigPlay.classList.add("show");
+        clearTimeout(timers.state);
+        timers.state = setTimeout(() => bigPlay.classList.remove("show"), VP_STATE_FLASH_MS);
+    }
+
+    function flashRipple(side, text) {
+        const el = side === "left" ? rippleL : rippleR;
+        el.textContent = text;
+        el.classList.remove("show");
+        void el.offsetWidth; // 같은 애니메이션을 다시 재생하기 위한 리플로우
+        el.classList.add("show");
+        clearTimeout(timers[side]);
+        timers[side] = setTimeout(() => el.classList.remove("show"), 600);
+    }
+
+    // ----- 동작 -----
+    function fail() {
+        if (failed || disposed) return;
+        failed = true;
+        dispose();
+        onFail();
+    }
+
+    function togglePlay() {
+        if (video.paused || video.ended) {
+            const p = video.play();
+            if (p && p.catch) {
+                p.catch((err) => {
+                    // 중단/자동재생 차단은 실패가 아니다. 그 외(지원 안 함 등)만 폴백으로 넘긴다.
+                    if (err && err.name !== "AbortError" && err.name !== "NotAllowedError") fail();
+                });
+            }
+        } else {
+            video.pause();
+        }
+        showControls();
+    }
+
+    function seekTo(time) {
+        const dur = video.duration;
+        if (!(dur > 0)) return;
+        video.currentTime = vpClamp(time, 0, dur);
+        updateTime();
+    }
+
+    function seekBy(sec) {
+        if (!(video.duration > 0)) return false;
+        seekTo(video.currentTime + sec);
+        showControls();
+        return true;
+    }
+
+    function changeVolume(delta) {
+        const cur = video.muted ? 0 : video.volume;
+        const v = vpClamp(Math.round((cur + delta) * 20) / 20, 0, 1);
+        video.volume = v;
+        video.muted = v === 0;
+        flashHint(`볼륨 ${Math.round(v * 100)}%`);
+        showControls();
+    }
+
+    function toggleMute() {
+        if (video.muted || video.volume === 0) {
+            video.muted = false;
+            if (video.volume === 0) video.volume = 0.5;
+        } else {
+            video.muted = true;
+        }
+        flashHint(video.muted ? "음소거" : `볼륨 ${Math.round(video.volume * 100)}%`);
+        showControls();
+    }
+
+    function cycleSpeed() {
+        const i = VP_SPEEDS.indexOf(video.playbackRate);
+        const next = VP_SPEEDS[(i + 1) % VP_SPEEDS.length];
+        video.playbackRate = next;
+        flashHint(`${next}x`);
+        showControls();
+    }
+
+    function toggleFs() {
+        if (fullscreenSupported()) toggleFullscreen();
+        else if (typeof video.webkitEnterFullscreen === "function") {
+            try { video.webkitEnterFullscreen(); } catch (e) { /* 거부: 무시 */ }
+        }
+        showControls();
+    }
+
+    // ----- 시크바 -----
+    function seekRatio(e) {
+        const r = seek.getBoundingClientRect();
+        return r.width > 0 ? vpClamp((e.clientX - r.left) / r.width, 0, 1) : 0;
+    }
+
+    function showTip(e) {
+        const dur = video.duration;
+        if (!(dur > 0)) { tip.hidden = true; return; }
+        const ratio = seekRatio(e);
+        tip.hidden = false;
+        tip.textContent = vpFormat(ratio * dur, useHours());
+        const width = seek.getBoundingClientRect().width;
+        const half = tip.offsetWidth / 2;
+        tip.style.left = `${vpClamp(ratio * width, half, Math.max(half, width - half))}px`;
+    }
+
+    seek.addEventListener("pointerdown", (e) => {
+        if (!(video.duration > 0) || (e.pointerType === "mouse" && e.button !== 0)) return;
+        dragging = true;
+        dragTime = seekRatio(e) * video.duration;
+        seek.classList.add("is-dragging");
+        try { seek.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
+        showTip(e);
+        updateTime();
+        showControls();
+        e.preventDefault();
+    }, sig);
+    seek.addEventListener("pointermove", (e) => {
+        if (dragging) {
+            dragTime = seekRatio(e) * video.duration;
+            updateTime();
+            showTip(e);
+        } else if (e.pointerType === "mouse") {
+            showTip(e);
+        }
+    }, sig);
+    const endSeek = (e, commit) => {
+        if (!dragging) return;
+        dragging = false;
+        seek.classList.remove("is-dragging");
+        if (commit) seekTo(dragTime);
+        else updateTime();
+        if (e.pointerType !== "mouse") tip.hidden = true;
+        showControls();
+    };
+    seek.addEventListener("pointerup", (e) => endSeek(e, true), sig);
+    seek.addEventListener("pointercancel", (e) => endSeek(e, false), sig);
+    seek.addEventListener("pointerleave", () => { if (!dragging) tip.hidden = true; }, sig);
+
+    // ----- 컨트롤 버튼 -----
+    playBtn.addEventListener("click", togglePlay, sig);
+    muteBtn.addEventListener("click", toggleMute, sig);
+    // 컨트롤 바/중앙 버튼 클릭은 부모(영상 화면 토글, 스테이지 핸들러)로 전파하지 않는다.
+    // 전파를 끊기 전에, 전파에 기대던 "바깥 클릭 시 메뉴 닫기"를 직접 처리한다.
+    const guardClick = (e) => {
+        if (speedOpen && !e.target.closest(".vp-speed-wrap")) closeSpeedMenu();
+        if (!viewerMenu.hidden) closeMenu();
+        e.stopPropagation();
+    };
+    controls.addEventListener("click", guardClick, sig);
+
+    // ----- 배속 선택 팝업 -----
+    function openSpeedMenu() {
+        speedMenu.hidden = false;
+        speedOpen = true;
+        speedBtn.setAttribute("aria-expanded", "true");
+        const active = speedItems.find((it) => it.rate === video.playbackRate);
+        if (active) active.el.focus({ preventScroll: true });
+        showControls();
+    }
+    function closeSpeedMenu() {
+        if (!speedOpen) return false;
+        speedMenu.hidden = true;
+        speedOpen = false;
+        speedBtn.setAttribute("aria-expanded", "false");
+        return true;
+    }
+    speedBtn.addEventListener("click", () => {
+        if (speedOpen) closeSpeedMenu();
+        else openSpeedMenu();
+    }, sig);
+    speedItems.forEach(({ rate, el }) => {
+        el.addEventListener("click", () => {
+            video.playbackRate = rate; // ratechange에서 라벨/체크 표시/저장을 갱신한다.
+            closeSpeedMenu();
+            speedBtn.focus({ preventScroll: true });
+            showControls();
+        }, sig);
+    });
+    speedMenu.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        const els = speedItems.map((it) => it.el);
+        const i = els.indexOf(document.activeElement);
+        const next = e.key === "ArrowDown" ? (i + 1) % els.length : (i - 1 + els.length) % els.length;
+        els[next].focus({ preventScroll: true });
+        e.preventDefault();
+        e.stopPropagation();
+    }, sig);
+    // 팝업 바깥을 누르면 닫는다. 화면 탭 처리(root click)는 메뉴가 열려 있으면 건너뛰므로 UI 토글은 일어나지 않는다.
+    document.addEventListener("click", (e) => {
+        if (speedOpen && !e.target.closest(".vp-speed-wrap")) closeSpeedMenu();
+    }, sig);
+    fsBtn.addEventListener("click", toggleFs, sig);
+    volume.addEventListener("input", () => {
+        const v = vpClamp(Number(volume.value), 0, 1);
+        video.volume = v;
+        video.muted = v === 0;
+        showControls();
+    }, sig);
+    controls.addEventListener("pointerenter", (e) => { hoverControls = e.pointerType === "mouse"; }, sig);
+    controls.addEventListener("pointerleave", () => { hoverControls = false; showControls(); }, sig);
+    controls.addEventListener("focusin", showControls, sig);
+
+    // 상단바 위에 마우스가 있는 동안에는 숨기지 않는다.
+    const bar = viewer.querySelector(".viewer-bar");
+    if (bar) {
+        bar.addEventListener("pointerenter", (e) => { hoverBar = e.pointerType === "mouse"; showControls(); }, sig);
+        bar.addEventListener("pointerleave", () => { hoverBar = false; showControls(); }, sig);
+        bar.addEventListener("pointerdown", showControls, sig);
+    }
+
+    // ----- 화면 클릭/탭, 더블탭 -----
+    // 누르는 순간에는 UI를 건드리지 않는다(탭은 click에서 토글하므로 여기서 보이면 토글과 상쇄된다).
+    viewerStage.addEventListener("pointerdown", (e) => {
+        pointerType = e.pointerType || "mouse";
+    }, sig);
+    // 마우스가 미세하게 흔들릴 때마다 UI가 다시 뜨지 않도록, 마지막으로 반응한 좌표에서 10px 이상 움직였을 때만 반응한다.
+    let lastMoveX = null;
+    let lastMoveY = 0;
+    viewerStage.addEventListener("pointermove", (e) => {
+        if (e.pointerType !== "mouse" && e.pointerType !== "pen") return;
+        if (lastMoveX !== null && Math.hypot(e.clientX - lastMoveX, e.clientY - lastMoveY) < VP_MOVE_MIN_PX) return;
+        lastMoveX = e.clientX;
+        lastMoveY = e.clientY;
+        showControls();
+    }, sig);
+
+    function touchTap(e) {
+        const rect = root.getBoundingClientRect(); // 영상 프레임 기준 좌 30% / 우 30%
+        const x = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+        const zone = x < 0.3 ? "left" : x > 0.7 ? "right" : "mid";
+        const now = performance.now();
+        if (zone !== "mid" && now - lastTap.t < VP_DOUBLE_TAP_MS && lastTap.zone === zone) {
+            clearTimeout(timers.tap);
+            timers.tap = 0;
+            lastTap = { t: now, zone }; // 연속 탭이면 계속 이동한다.
+            const sec = zone === "left" ? -10 : 10;
+            if (seekBy(sec)) flashRipple(zone, `${sec > 0 ? "+" : "-"}10초`);
+            return;
+        }
+        // 대기 중이던 이전 단일 탭이 있으면 먼저 처리한다.
+        if (timers.tap) {
+            clearTimeout(timers.tap);
+            timers.tap = 0;
+            togglePlay();
+        }
+        if (zone === "mid") {
+            // 가운데는 더블탭 탐색이 없으므로 기다리지 않고 바로 토글한다.
+            lastTap = { t: 0, zone: "" };
+            togglePlay();
+            return;
+        }
+        lastTap = { t: now, zone };
+        // 좌/우 영역은 더블탭일 수 있으므로 단일 탭은 잠시 기다렸다가 재생/일시정지로 처리한다.
+        timers.tap = setTimeout(() => { timers.tap = 0; togglePlay(); }, VP_DOUBLE_TAP_MS);
+    }
+
+    // 스테이지(.viewer-stage)의 빈 곳 클릭/탭. 컨트롤 바, 좌우 이동 버튼, 링크는 스테이지 click 핸들러가 이미 걸러서 넘긴다.
+    //  - 영상 프레임(.vplayer) 위: 재생/일시정지(터치는 좌우 30% 더블탭이 ∓10초)
+    //  - 프레임 바깥 검은 여백: 재생 상태는 두고 상단바/하단 컨트롤/이동 버튼만 토글
+    function onStageClick(e) {
+        if (disposed) return;
+        if (e.target.closest(".video-controls")) return;
+        if (speedOpen || !viewerMenu.hidden) return; // 메뉴 바깥 클릭은 메뉴만 닫는다.
+        if (!e.target.closest(".vplayer")) {
+            toggleChromeUi();
+        } else if (pointerType === "touch") {
+            touchTap(e);
+        } else {
+            togglePlay();
+        }
+    }
+
+    // ----- 비디오 이벤트 -----
+    const on = (type, fn) => video.addEventListener(type, fn, sig);
+    on("loadstart", () => root.classList.add("is-loading"));
+    on("loadedmetadata", () => {
+        root.classList.remove("is-loading");
+        video.playbackRate = video.defaultPlaybackRate;
+        updateRatio();
+        updateTime();
+        renderBuffered();
+    });
+    on("durationchange", updateTime);
+    on("resize", updateRatio);
+    on("waiting", () => root.classList.add("is-loading"));
+    on("seeking", () => root.classList.add("is-loading"));
+    ["canplay", "playing", "seeked", "loadeddata"].forEach((type) =>
+        on(type, () => root.classList.remove("is-loading")));
+    on("timeupdate", () => { if (!dragging) updateTime(); renderBuffered(); });
+    on("progress", renderBuffered);
+    on("seeking", () => { hasStartedPlayback = true; });
+    on("play", () => { hasStartedPlayback = true; updatePlayUi(); flashPlayState(true); showControls(); });
+    on("pause", () => {
+        updatePlayUi();
+        if (!video.ended) flashPlayState(false); // 끝까지 재생되어 멈춘 경우는 피드백을 생략한다.
+        showControls();
+    });
+    on("ended", () => { updatePlayUi(); showControls(); });
+    on("volumechange", () => {
+        updateVolumeUi();
+        savePref(VP_KEY.volume, String(video.volume));
+        savePref(VP_KEY.muted, video.muted ? "1" : "0");
+    });
+    on("ratechange", () => {
+        updateSpeedUi();
+        if (VP_SPEEDS.includes(video.playbackRate)) savePref(VP_KEY.rate, String(video.playbackRate));
+    });
+    on("error", fail);
+    // 앱의 fullscreenchange 핸들러가 먼저 UI를 숨기므로, 전환 직후에는 컨트롤을 다시 보여 준다(이후 자동 숨김).
+    const onFsChange = () => { updateFsUi(); showControls(); };
+    document.addEventListener("fullscreenchange", onFsChange, sig);
+    document.addEventListener("webkitfullscreenchange", onFsChange, sig);
+
+    function dispose() {
+        if (disposed) return;
+        disposed = true;
+        ac.abort(); // 이 플레이어가 등록한 모든 리스너 제거
+        Object.keys(timers).forEach((k) => clearTimeout(timers[k]));
+        try { video.pause(); } catch (e) { /* 무시 */ }
+        video.removeAttribute("src");
+        try { video.load(); } catch (e) { /* 무시 */ }
+        // 자동 숨김으로 숨겼던 상단바는 다음 슬라이드를 위해 되돌린다.
+        if (autoHidden) {
+            autoHidden = false;
+            setToolbarVisible(true);
+        }
+    }
+
+    updatePlayUi();
+    updateVolumeUi();
+    updateSpeedUi();
+    updateFsUi();
+    updateTime();
+    video.src = fileUrl(entry, true);
+
+    return {
+        root,
+        dispose,
+        togglePlay,
+        seekBy,
+        changeVolume,
+        toggleMute,
+        cycleSpeed,
+        toggleFullscreen: toggleFs,
+        setChromeHidden,
+        closeSpeedMenu,
+        onStageClick,
+        hasStarted: () => hasStartedPlayback,
+        flashHint,
+    };
+}
+
+// 비디오가 활성일 때만 처리하는 키보드 단축키. 처리했으면 true.
+function isTypingTarget(el) {
+    return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+}
+
+function handleVideoKey(e) {
+    const p = viewerSlide && viewerSlide._player;
+    if (!p) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    // 입력 요소(볼륨 슬라이더 등)에 포커스가 있으면 그 요소가 키를 쓰도록 두고, 파일 이동도 하지 않는다.
+    if (isTypingTarget(e.target)) return true;
+    // 배속 팝업 항목에서는 Space/Enter가 항목 선택이므로 단축키를 쓰지 않는다(파일 이동도 막는다).
+    if (e.target.closest && e.target.closest(".vp-speed-menu")) return true;
+    if (e.target.closest && e.target.closest("#viewer-menu")) return false;
+    switch (e.key) {
+    case " ":
+    case "k":
+    case "K":
+        if (!e.repeat) p.togglePlay();
+        break;
+    case "ArrowLeft":
+        // 아직 재생/탐색한 적이 없으면 다른 뷰어처럼 이전 파일로 이동하도록 넘긴다.
+        if (!p.hasStarted()) return false;
+        if (p.seekBy(-5)) p.flashHint("-5초");
+        break;
+    case "ArrowRight":
+        if (!p.hasStarted()) return false;
+        if (p.seekBy(5)) p.flashHint("+5초");
+        break;
+    case "ArrowUp":
+        p.changeVolume(0.1);
+        break;
+    case "ArrowDown":
+        p.changeVolume(-0.1);
+        break;
+    case "m":
+    case "M":
+        if (!e.repeat) p.toggleMute();
+        break;
+    case "f":
+    case "F":
+        if (!e.repeat) p.toggleFullscreen();
+        break;
+    case "c":
+    case "C":
+        if (!e.repeat) p.cycleSpeed();
+        break;
+    default:
+        return false;
+    }
+    e.preventDefault();
+    return true;
 }
 
 function makeImage(entry, onError) {
@@ -1462,21 +2149,29 @@ function createSlide(entry, index) {
         loadTextSlide(slide, entry);
         return slide;
     }
-    let el;
     if (kind === "video") {
         slide.classList.add("is-video");
-        el = document.createElement("video");
-        el.controls = true;
-        el.playsInline = true;
-        el.preload = "metadata";
-        el.addEventListener("error", fail);
+        const player = createVideoPlayer(entry, () => {
+            fail();
+            // 폴백으로 바뀌면 동영상 전용 상태를 되돌린다.
+            if (slide === viewerSlide) {
+                viewer.classList.remove("is-video");
+                applyToolbar();
+            }
+        });
+        slide._player = player;
+        slide.append(player.root);
+        return slide;
     }
-    el.src = fileUrl(entry, true);
-    slide.append(el);
+    renderFallback(slide, entry);
     return slide;
 }
 
 function disposeSlide(slide) {
+    if (slide && slide._player) {
+        slide._player.dispose(); // 재생 정지, 타이머/리스너 정리
+        slide._player = null;
+    }
     if (slide && slide._abort) {
         slide._abort.abort();
         slide._abort = null;
@@ -1748,10 +2443,22 @@ viewerNext.addEventListener("click", () => goViewer(logicalFor("right")));
 document.addEventListener("keydown", (e) => {
     if (!isViewerOpen()) return;
     if (e.key === "Escape") {
+        // 배속 팝업이 열려 있으면 그것만 닫는다.
+        if (viewerSlide && viewerSlide._player && viewerSlide._player.closeSpeedMenu()) return;
         if (!viewerMenu.hidden) closeMenu();
         else requestCloseViewer();
-    } else if (e.key === "ArrowLeft") goViewer(logicalFor("left"));
+        return;
+    }
+    // 동영상이 활성이면 좌우 방향키는 파일 이동보다 탐색을 우선한다.
+    if (isVideoActive() && handleVideoKey(e)) return;
+    if (e.key === "ArrowLeft") goViewer(logicalFor("left"));
     else if (e.key === "ArrowRight") goViewer(logicalFor("right"));
+});
+// 포커스된 버튼에서 Space를 뗄 때 click이 발생해 닫기 등이 실행되지 않게 한다.
+document.addEventListener("keyup", (e) => {
+    if (e.key !== " " || !isViewerOpen() || !isVideoActive()) return;
+    if (isTypingTarget(e.target) || (e.target.closest && e.target.closest("#viewer-menu, .vp-speed-menu"))) return;
+    e.preventDefault();
 });
 
 // ---------- 스와이프 ----------
@@ -1763,8 +2470,8 @@ viewerStage.addEventListener("touchstart", (e) => {
     const t = e.touches[0];
     // 오디오/비디오 컨트롤(재생바 등)을 만질 때는 슬라이드하지 않는다.
     if (e.target.closest("audio")) return;
-    const video = e.target.closest("video");
-    if (video && t.clientY > video.getBoundingClientRect().bottom - 96) return;
+    // 커스텀 비디오 컨트롤(시크바 등)을 만질 때는 슬라이드하지 않는다.
+    if (e.target.closest(".video-controls")) return;
     drag = { x: t.clientX, y: t.clientY, dx: 0, active: false };
 }, { passive: true });
 
@@ -1804,10 +2511,14 @@ viewerStage.addEventListener("touchcancel", () => endDrag(false));
 // ---------- 탭: 좌 30% 이전 / 우 30% 다음 / 가운데 40% 상단바 표시·숨김 ----------
 // 스와이프 후에는 click이 발생하지 않으므로 탭만 여기로 들어온다.
 viewerStage.addEventListener("click", (e) => {
-    if (e.target.closest("button, a, audio")) return;
-    // 동영상은 기본 컨트롤러를 직접 쓰므로 좌/중/우 탭 영역을 완전히 끈다.
-    if (isVideoActive() || e.target.closest("video")) {
-        if (!viewerMenu.hidden) closeMenu();
+    if (e.target.closest("button, a, audio, .video-controls")) return;
+    // 동영상은 좌/중/우 탭 영역을 쓰지 않고 커스텀 플레이어가 처리한다(검은 여백 포함 스테이지 전체).
+    if (isVideoActive()) {
+        if (!viewerMenu.hidden) {
+            closeMenu();
+            return;
+        }
+        viewerSlide._player.onStageClick(e);
         return;
     }
     if (!viewerMenu.hidden) {
