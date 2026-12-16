@@ -1,0 +1,14 @@
+.git
+.github
+.gitignore
+.gitattributes
+README.md
+README.ja.md
+
+Dockerfile
+.dockerignore
+
+*.exe
+mygo
+.auth
+*.log
