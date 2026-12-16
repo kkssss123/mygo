@@ -1,5 +1,4 @@
 # MyGo
-
 **한국어** | [日本語](README.ja.md)
 
 PC의 폴더를 같은 네트워크의 스마트폰·태블릿 브라우저에서 열어 보고 내려받게 해 주는 단일 바이너리 파일 서버입니다. Go 표준 라이브러리 중심으로 만들었고, 웹 UI는 바이너리에 포함됩니다.
@@ -27,171 +26,68 @@ PC에 저장된 파일을 스마트폰에서 간편하게 열람하고 싶었습
 
 **Go를 고른 이유:** 안 써본 언어에 도전해 보고 싶었고, 프레임워크 없이 표준 라이브러리만으로 서버를 만들 수 있으며, 런타임 없이 실행되는 단일 바이너리로 빌드할 수 있기 때문입니다.
 
-## 버전 히스토리
+## 주요 기능 및 아키텍처
 
-| 버전 | 상태 | 내용 |
-|---|---|---|
-| v1.0 | 완료 | 루트 제한 폴더 탐색, 파일 다운로드 |
-| v1.1 | 완료 | 미들웨어·타임아웃·정상 종료, 설정 플래그, TLS, QR, 인라인 보기, 자연 정렬, CI/CD |
-| v1.2 | 완료 | 다중 선택 다운로드(ZIP 스트리밍), 파일명 검색 |
-| v2.0 | 완료 | 비밀번호 로그인과 세션 인증, 비밀번호 변경·초기화 |
-
-## 주요 기능
-
-**서버 (직접 구현)**
-- **루트 디렉토리 제한:** 지정한 루트 아래의 폴더와 파일만 조회·다운로드할 수 있습니다. `..`나 심볼릭 링크로 루트를 벗어나는 요청은 거부합니다.
-- **디렉토리 조회 API:** 이름순(자연 정렬, 대소문자·유니코드 정규화 처리) 또는 수정 날짜순, 오름차순·내림차순 정렬을 서버에서 처리합니다.
-- **파일 다운로드·인라인 보기:** Range 요청을 지원하고, 인라인 응답에는 CSP와 `nosniff` 헤더를 붙입니다.
-- **다중 선택 ZIP 다운로드:** 선택한 파일과 폴더를 임시 파일 없이 ZIP으로 만들며 바로 스트리밍합니다. 이미 압축된 형식(이미지·영상·PDF 등)은 재압축하지 않고 저장만 하며, 같은 이름은 자동으로 구분합니다.
-- **파일명 검색:** 현재 폴더 아래 전체를 탐색해 이름에 검색어가 들어간 항목을 찾습니다. 대소문자와 유니코드 정규화(NFC)를 무시하며 결과는 최대 200개입니다. 권한이 없는 폴더는 건너뜁니다.
-- **비밀번호 인증:** 처음 접속할 때 웹 UI에서 비밀번호를 설정하고, 이후에는 로그인한 세션만 API를 쓸 수 있습니다. 비밀번호는 bcrypt 해시로만 파일에 저장합니다. 자세한 내용은 아래 [인증](#인증) 절을 참고하세요.
-- **QR 코드 접속:** 서버를 시작하면 콘솔에 접속 URL과 QR 코드를 출력합니다. 같은 네트워크의 사설 IPv4 주소를 찾아 함께 보여 줍니다.
-- **설정:** 플래그와 환경변수로 포트, 바인딩 주소, 공개 URL, 로그 경로, 인증 파일, 세션 유효 시간을 지정합니다.
-- **HTTPS:** 인증서와 키를 지정하면 TLS로 실행합니다.
-- **로그:** 요청 로그를 콘솔과 파일에 함께 기록하고, panic은 스택 트레이스와 함께 기록한 뒤 500으로 응답합니다.
-- **정상 종료:** `Ctrl+C`를 받으면 최대 30초 동안 진행 중인 요청을 마무리하고 종료합니다.
-- **배포:** `v*` 태그를 푸시하면 4개 플랫폼 바이너리를 빌드해 GitHub Release에 올립니다.
-
-**웹 UI (AI로 작성)**
-- 파일 목록, 정렬 전환, 이미지·영상 뷰어(세로로 보기, 2장씩 보기, 전체화면), 파일 선택 후 다운로드, 다크 모드를 제공합니다. 선택한 정렬은 브라우저에 저장됩니다.
-- 현재 폴더를 즉시 걸러 주고, 300ms 디바운싱 후 하위 폴더까지 서버에서 검색하는 2단 검색을 제공합니다. 이전 요청은 `AbortController`로 취소합니다.
-- 비밀번호 설정·로그인·비밀번호 변경 화면과 데스크톱 반응형 레이아웃을 제공합니다.
-
-## 빠른 시작
-
-### 릴리스 바이너리 사용
-
-[Releases](https://github.com/kkssss123/mygo/releases)에서 운영체제에 맞는 파일을 받습니다.
-
-| 플랫폼 | 파일 |
-|---|---|
-| Windows (amd64) | `mygo-<version>-windows-amd64.exe` |
-| Linux (amd64) | `mygo-<version>-linux-amd64` |
-| Linux (arm64) | `mygo-<version>-linux-arm64` |
-| macOS (arm64) | `mygo-<version>-darwin-arm64` |
-
-`SHA256SUMS.txt`로 체크섬을 확인할 수 있습니다.
-
-```bash
-./mygo -root ./my-folder
-```
-
-### 소스에서 실행
-
-Go 1.26 이상이 필요합니다.
-
-```bash
-git clone https://github.com/kkssss123/mygo.git
-cd mygo
-go run ./cmd/mygo -root ./my-folder
-```
-
-실행하면 콘솔에 접속 주소와 QR 코드가 표시됩니다. 같은 Wi-Fi에 연결된 기기에서 QR 코드를 스캔하거나 `Local`(실패 시 `Network`) 주소로 접속하세요.
-
-## 설정
-
-모든 옵션은 플래그 또는 환경변수로 지정합니다. 플래그가 우선합니다.
-
-| 플래그 | 환경변수 | 기본값 | 설명 |
-|---|---|---|---|
-| `-root` | `MYGO_ROOT_DIR` | 현재 디렉토리 | 공개할 루트 디렉토리 |
-| `-port` | `MYGO_PORT` | `8080` | 서버 포트 (1~65535) |
-| `-host` | `MYGO_HOST` | 전체 인터페이스 | 바인딩할 호스트 |
-| `-public-url` | `MYGO_PUBLIC_URL` | 자동 감지 | QR·콘솔에 표시할 주소. 스킴과 호스트를 포함해야 합니다. |
-| `-tls-cert` | `MYGO_TLS_CERT` | 없음 | TLS 인증서 경로 |
-| `-tls-key` | `MYGO_TLS_KEY` | 없음 | TLS 키 경로. 인증서와 함께 지정해야 합니다. |
-| `-log` | `MYGO_LOG_FILE` | 사용자 캐시 폴더의 `mygo/mygo.log` | 로그 파일 경로 |
-| `-auth` | `MYGO_AUTH_FILE` | 로그 파일과 같은 폴더의 `.auth` | 비밀번호 해시를 저장할 파일 경로 |
-| `-session-ttl` | `MYGO_SESSION_TTL` | `24h` | 로그인 세션 유효 시간 (예: `1h30m`, `72h`). 0보다 커야 합니다. |
-| `-dev` | `MYGO_DEV` | `false` | 개발 모드. 정적 파일을 디스크에서 직접 읽습니다. |
-
-예시:
-
-```bash
-# 포트 변경
-./mygo -root ~/Pictures -port 9000
-
-# HTTPS
-./mygo -root ~/Pictures -tls-cert cert.pem -tls-key key.pem
-
-# 리버스 프록시 뒤에서 외부 주소 지정
-./mygo -root ~/Pictures -public-url https://files.example.com
-
-# 세션을 7일 유지
-./mygo -root ~/Pictures -session-ttl 168h
-```
-
-## API
-인증 관련 경로를 제외한 `/api/*`는 로그인 세션 쿠키(`mygo_session`)가 필요하며, 없으면 `401`을 반환합니다.
-
-| 메서드 | 경로 | 인증 | 설명 |
-|---|---|---|---|
-| `GET` | `/api/entries?path=&sort=&order=&q=` | 필요 | 디렉토리 항목을 JSON으로 반환합니다. `sort`는 `name`·`mod_time`, `order`는 `asc`·`desc`입니다. `q`를 주면 `path` 아래 전체에서 이름을 검색합니다. |
-| `GET` | `/api/files?path=&inline=` | 필요 | 파일을 내려받거나 인라인으로 반환합니다. Range 요청을 지원합니다. |
-| `POST` | `/api/download-zip` | 필요 | 폼 필드 `paths`를 여러 개 받아 ZIP으로 스트리밍합니다. |
-| `GET` | `/api/auth/status` | 불필요 | `initialized`(비밀번호 설정 여부)와 `authenticated`(현재 로그인 여부)를 반환합니다. |
-| `POST` | `/api/setup` | 불필요 | 최초 비밀번호를 설정하고 로그인합니다. 이미 설정돼 있으면 `409`입니다. |
-| `POST` | `/api/login` | 불필요 | 비밀번호를 확인하고 세션 쿠키를 발급합니다. 틀리면 `401`입니다. |
-| `POST` | `/api/logout` | 필요 | 세션을 폐기하고 쿠키를 지웁니다. |
-| `POST` | `/api/change-password` | 필요 | `current_password`, `new_password`로 비밀번호를 바꿉니다. 기존 세션은 모두 폐기되고 현재 요청에 새 세션이 발급됩니다. |
-| `GET` | `/` | 불필요 | 내장 웹 UI |
-
-응답 예시 (`/api/entries`):
-```json
-[
-  { "is_dir": true,  "name": "trip",      "size": 0,      "mod_time": "2026-01-01T09:00:00Z" },
-  { "is_dir": false, "name": "photo1.jpg", "size": 482113, "mod_time": "2026-01-01T09:10:00Z" }
-]
-```
-잘못된 `sort`·`order` 값은 `400`, 존재하지 않는 경로는 `404`, 권한 문제는 `403`을 반환합니다. 비밀번호는 8자 이상이어야 하며, 조건을 못 지키면 `400`입니다.
-## 인증
-- **저장:** 비밀번호는 bcrypt 해시만 `-auth` 파일에 저장합니다. 임시 파일에 쓴 뒤 `rename`으로 교체해 쓰기 도중 파일이 깨지지 않게 했습니다. 폴더 권한은 `0700`입니다.
-- **세션:** 로그인하면 `crypto/rand.Text()`로 만든 토큰을 발급하고, 서버 메모리에 만료 시각과 함께 보관합니다. 서버를 재시작하면 모든 세션이 사라집니다. 만료된 세션은 새 세션을 만들 때 정리합니다.
-- **쿠키:** `HttpOnly`, `SameSite=Lax`를 지정하고, TLS이거나 `X-Forwarded-Proto: https`일 때 `Secure`를 붙입니다.
-- **비밀번호 변경:** 현재 비밀번호를 확인한 뒤 바꾸고, 기존 세션을 모두 폐기합니다.
-- **비밀번호 분실:** 서버를 멈추고 `mygo reset-password`를 실행하면 해시 파일이 삭제됩니다. 다시 서버를 시작하고 웹 UI에서 새 비밀번호를 설정합니다. `-auth`를 따로 지정했다면 같은 값을 함께 넘겨야 합니다.
-- **감사 로그:** 비밀번호 최초 설정과 변경을 기록합니다. 로그의 클라이언트 주소는 요청이 루프백(리버스 프록시)에서 올 때만 `X-Forwarded-For`·`X-Real-IP`를 신뢰합니다.
-## 설계
+폴더 탐색(자연 정렬·수정일 정렬), Range 지원 다운로드와 인라인 보기, 스트리밍 ZIP 다중 다운로드, 파일명 검색(최대 200개), 비밀번호 로그인, 콘솔 QR 접속을 제공합니다.
 
 ```text
 cmd/mygo/            진입점. 설정 로드, 로거·서버 구성, 종료 처리
 internal/config/     플래그·환경변수 파싱과 검증
 internal/auth/       비밀번호 해시 저장, 세션 발급·검증·폐기
-internal/server/     HTTP 핸들러, 인증 미들웨어, 로깅·panic 복구, 내장 정적 파일
+internal/server/     HTTP 핸들러, 인증 미들웨어, 로깅·panic 복구, 내장 정적 파일(go:embed)
 internal/storage/    파일시스템 접근, 정렬, 경로 정규화
 internal/testutil/   테스트 보조 코드
 ```
 
-- **루트 밖 접근 차단:** `os.OpenRoot`로 루트 디렉토리를 열고 그 `fs.FS`만 사용합니다. `..`나 심볼릭 링크로 루트를 벗어나는 경로는 `400`으로 거부됩니다.
-- **일반 파일만 제공:** 디렉토리, 파이프, 장치 파일은 다운로드 대상에서 제외합니다.
-- **인라인 보기 제한:** `inline=true` 응답에는 `Content-Security-Policy`와 `X-Content-Type-Options: nosniff`를 붙이고, 주소창에서 직접 문서로 여는 요청(`Sec-Fetch-Dest: document`)은 `403`으로 막습니다.
-- **오류 처리:** 저장소 계층의 `fs` 오류를 HTTP 상태 코드로 변환하는 지점을 한 곳(`translateError`)으로 모았습니다.
-- **미들웨어:** 요청 로깅과 panic 복구를 분리해 적용합니다.
-- **정적 파일 임베딩:** `go:embed`로 웹 UI를 바이너리에 포함하며, 개발 모드에서는 디스크 파일을 직접 읽어 새로고침만으로 확인합니다.
-- **인증 계층 분리:** 해시·세션 관리는 `internal/auth`, 쿠키와 HTTP 응답은 `internal/server`가 맡습니다. 인증 오류는 `translateAuthError` 한 곳에서 상태 코드로 바꿉니다.
-- **외부 의존성:** QR 출력(`qrterminal`), 유니코드 정규화(`golang.org/x/text`), bcrypt(`golang.org/x/crypto`) 세 가지만 사용합니다.
+**보안·인증 메커니즘**
+- **루트 밖 접근 차단:** `os.OpenRoot`로 루트를 열고 그 `fs.FS`만 사용합니다. `..`나 심볼릭 링크로 루트를 벗어나는 경로는 `400`으로 거부하고, 일반 파일만 제공합니다.
+- **인라인 보기 제한:** `inline=true` 응답에 CSP와 `X-Content-Type-Options: nosniff`를 붙이고, 주소창에서 직접 여는 요청(`Sec-Fetch-Dest: document`)은 `403`으로 막습니다.
+- **비밀번호 저장:** bcrypt 해시만 `-auth` 파일에 저장합니다. 임시 파일에 쓴 뒤 `rename`으로 교체(원자적 저장)해 쓰기 도중 파일이 깨지지 않게 했습니다. 분실 시 `mygo reset-password`로 해시 파일을 지우고 웹 UI에서 다시 설정합니다.
+- **세션:** `crypto/rand.Text()` 토큰을 만료 시각과 함께 서버 메모리에만 보관합니다. 재시작하면 모든 세션이 사라지고, 비밀번호를 바꾸면 기존 세션을 모두 폐기합니다. 쿠키는 `HttpOnly`, `SameSite=Lax`이며 TLS 또는 `X-Forwarded-Proto: https`일 때 `Secure`를 붙입니다.
+- **클라이언트 IP:** 요청이 루프백(리버스 프록시)에서 올 때만 `X-Forwarded-For`·`X-Real-IP`를 신뢰해 감사 로그에 기록합니다.
+- **오류 변환:** 저장소·인증 오류를 HTTP 상태 코드로 바꾸는 지점을 각각 한 곳(`translateError`, `translateAuthError`)으로 모았습니다.
+- **외부 의존성:** `qrterminal`(QR 출력), `golang.org/x/text`(유니코드 정규화), `golang.org/x/crypto`(bcrypt) 세 가지만 사용합니다.
+
+**보안 참고:** 신뢰할 수 있는 로컬 네트워크나 사설 VPN에서 쓰는 것을 전제로 합니다. 비밀번호를 설정하기 전에는 먼저 접속한 사람이 정할 수 있고, 로그인 시도 횟수 제한은 없습니다. HTTP에서는 비밀번호와 쿠키가 평문으로 오가므로 공용 네트워크에서는 TLS, 사설 VPN, TLS 리버스 프록시를 함께 써야 합니다.
+
+**핵심 API:** 인증 경로를 제외한 `/api/*`는 세션 쿠키(`mygo_session`)가 없으면 `401`을 반환합니다.
+- `GET /api/entries?path=&sort=&order=&q=`: 디렉토리 항목 JSON 반환. `q`를 주면 하위 전체에서 이름을 검색합니다.
+- `GET /api/files?path=&inline=`: 파일 다운로드·인라인 반환(Range 지원)
+- `POST /api/download-zip`: 폼 필드 `paths`로 선택한 항목을 ZIP으로 스트리밍
+- `/api/setup`, `/api/login`, `/api/logout`, `/api/change-password`: 비밀번호 설정과 세션 관리
+
+## 빠른 시작과 설정
+
+[Releases](https://github.com/kkssss123/mygo/releases)에서 운영체제(Windows amd64, Linux amd64·arm64, macOS arm64)에 맞는 바이너리를 받거나, Go 1.26 이상에서 `go run ./cmd/mygo`로 실행합니다. 실행하면 콘솔에 접속 주소와 QR 코드가 표시됩니다.
+
+```bash
+# 기본 실행
+./mygo -root ./my-folder
+
+# HTTPS 또는 리버스 프록시 뒤에서 외부 주소 지정
+./mygo -root ./my-folder -tls-cert cert.pem -tls-key key.pem
+./mygo -root ./my-folder -public-url https://files.example.com
+```
+
+모든 옵션은 플래그 또는 환경변수(`MYGO_` 접두어)로 지정하며 플래그가 우선합니다.
+
+| 플래그 | 환경변수 | 기본값 | 설명 |
+|---|---|---|---|
+| `-root` | `MYGO_ROOT_DIR` | 현재 디렉토리 | 공개할 루트 디렉토리 |
+| `-port`, `-host` | `MYGO_PORT`, `MYGO_HOST` | `8080`, 전체 인터페이스 | 바인딩 주소 |
+| `-public-url` | `MYGO_PUBLIC_URL` | 자동 감지 | QR·콘솔에 표시할 주소 (스킴·호스트 포함) |
+| `-tls-cert`, `-tls-key` | `MYGO_TLS_CERT`, `MYGO_TLS_KEY` | 없음 | 둘 다 지정하면 TLS로 실행 |
+| `-log`, `-auth` | `MYGO_LOG_FILE`, `MYGO_AUTH_FILE` | 사용자 캐시 폴더 | 로그 파일, 비밀번호 해시 파일 경로 |
+| `-session-ttl` | `MYGO_SESSION_TTL` | `24h` | 로그인 세션 유효 시간 |
+| `-dev` | `MYGO_DEV` | `false` | 정적 파일을 디스크에서 직접 읽음 |
 
 ## 테스트와 CI
 
-```bash
-go test -race ./...
-```
-
-- 설정, 인증, 서버, 미들웨어, 로거, 저장소 계층, 진입점에 단위 테스트가 있습니다.
-- GitHub Actions에서 모든 브랜치 push와 `main` 대상 PR에 `go test -race`를 실행합니다.
-- `v*` 태그를 push하면 테스트 후 4개 플랫폼 바이너리와 `SHA256SUMS.txt`를 빌드해 Release에 올립니다.
-- 선택적으로 Discord 웹훅(`DISCORD_WEBHOOK` 시크릿)으로 결과를 알립니다.
-
-## 보안 참고
-- v2.0부터 비밀번호 인증을 지원하지만, 여전히 신뢰할 수 있는 로컬 네트워크나 사설 VPN에서 쓰는 것을 전제로 합니다.
-- 비밀번호를 설정하기 전에는 먼저 접속한 사람이 비밀번호를 정할 수 있습니다. 서버를 시작하면 바로 설정을 마치세요.
-- 로그인 시도 횟수 제한은 아직 없습니다. 비밀번호는 bcrypt로 검증하지만 외부에 노출하는 용도로는 쓰지 마세요.
-- HTTP로 접속하면 비밀번호와 쿠키가 평문으로 오갑니다. 공용 네트워크에서는 `-tls-cert`, `-tls-key`로 HTTPS를 켜거나, Tailscale 같은 사설 VPN(암호화된 터널) 또는 TLS를 처리하는 리버스 프록시를 함께 써야 합니다. 리버스 프록시 뒤에서는 `X-Forwarded-Proto: https`를 전달하면 세션 쿠키에 `Secure`가 붙고, `-public-url`로 외부 주소를 지정할 수 있습니다.
-- 웹 UI 정적 파일은 로그인 없이 받을 수 있고, 파일 목록·다운로드 API만 인증으로 보호합니다.
+`go test -race ./...`로 설정, 인증, 서버, 미들웨어, 저장소 계층 등의 단위 테스트를 실행합니다. GitHub Actions가 push와 `main` 대상 PR에서 같은 테스트를 돌리고, `v*` 태그를 push하면 4개 플랫폼 바이너리와 `SHA256SUMS.txt`를 빌드해 GitHub Release에 올립니다.
 
 ## 주요 설계 결정과 문제 해결
 
-개발 과정과 문제 해결 전체는 [Notion 개발 기록](https://app.notion.com/p/story2701/MyGo-41a500aa63c8808fbd87cabd0d872f6c?source=copy_link)에 정리했습니다. 아래는 그중 주요 사례입니다. 처음 써 보는 언어라서 표준 라이브러리 소스를 읽으며 원인을 확인했습니다.
+개발 과정과 문제 해결 전체는 [Notion 개발 기록](https://app.notion.com/p/story2701/MyGo-41a500aa63c8808fbd87cabd0d872f6c?source=copy_link)에 정리했습니다. 아래는 그중 주요 사례입니다.
 
 ### 1. OS마다 달랐던 `ReadDir` 오류
 파일 경로로 디렉토리 조회를 요청하면 `400`을 기대했는데 Windows 테스트에서만 `404`가 나왔습니다. 표준 라이브러리 소스를 확인해 보니, Windows에서는 `ENOTDIR`이 `ERROR_PATH_NOT_FOUND`로 정의되고 이 값이 `fs.ErrNotExist`와 같은 것으로 판정됐습니다. `ReadDir`를 부르기 전에 `fs.Stat`으로 "존재 여부"와 "디렉토리 여부"를 먼저 나눠 확인하도록 바꿔, OS와 상관없이 같은 상태 코드를 반환하게 했습니다.
