@@ -53,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	mux.Handle("GET /", http.FileServerFS(staticFS))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	mux.HandleFunc("POST /api/setup", s.setupAuth)
 	mux.HandleFunc("POST /api/login", s.login)
