@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -64,21 +65,22 @@ func setRequestPaths(r *http.Request, paths []string) {
 	}
 }
 
-func clientIP(r *http.Request) string {
+func (s *Server) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 
-	ip := net.ParseIP(host)
-	if ip != nil && ip.IsLoopback() {
+	if addr, err := netip.ParseAddr(host); err == nil && isTrustedProxy(addr, s.trustedProxies) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			parts := strings.Split(xff, ",")
-			if candidate := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(candidate) != nil {
+			candidate := strings.TrimSpace(parts[len(parts)-1])
+			if _, err := netip.ParseAddr(candidate); err == nil {
 				return candidate
 			}
 		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+		xri := strings.TrimSpace(r.Header.Get("X-Real-IP"))
+		if _, err := netip.ParseAddr(xri); err == nil {
 			return xri
 		}
 	}
@@ -86,70 +88,79 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-func loggingMiddleware(logger *slog.Logger) func(next http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			sr := newStatusRecorder(w)
-			errPtr := new(error)
-			pathsPtr := new([]string)
-			ctx := context.WithValue(r.Context(), ctxKeyErr{}, errPtr)
-			ctx = context.WithValue(ctx, ctxKeyPaths{}, pathsPtr)
-			r = r.WithContext(ctx)
-
-			next.ServeHTTP(sr, r)
-
-			level := slog.LevelInfo
-			switch {
-			case sr.status >= 500:
-				level = slog.LevelError
-			case sr.status >= 400:
-				level = slog.LevelWarn
-			}
-
-			attrs := []any{
-				"method", r.Method,
-				"path", r.URL.RequestURI(),
-				"protocol", r.Proto,
-				"status", sr.status,
-				"duration_ms", float64(time.Since(start)) / float64(time.Millisecond),
-				"remote", clientIP(r),
-			}
-			if len(*pathsPtr) != 0 {
-				attrs = append(attrs, "paths", *pathsPtr)
-			}
-			if *errPtr != nil {
-				if level < slog.LevelWarn {
-					level = slog.LevelWarn
-				}
-				attrs = append(attrs, "error", (*errPtr).Error())
-			}
-
-			logger.Log(r.Context(), level, "http request", attrs...)
-		})
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return true
 	}
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
-func recoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer func() {
-				if err := recover(); err != nil {
-					if err == http.ErrAbortHandler {
-						panic(err)
-					}
-					logger.Error("panic recovered",
-						"error", err,
-						"method", r.Method,
-						"path", r.URL.RequestURI(),
-						"remote", clientIP(r),
-						"stack", string(debug.Stack()),
-					)
-					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-				}
-			}()
+func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sr := newStatusRecorder(w)
+		errPtr := new(error)
+		pathsPtr := new([]string)
+		ctx := context.WithValue(r.Context(), ctxKeyErr{}, errPtr)
+		ctx = context.WithValue(ctx, ctxKeyPaths{}, pathsPtr)
+		r = r.WithContext(ctx)
 
-			next.ServeHTTP(w, r)
-		})
-	}
+		next.ServeHTTP(sr, r)
+
+		level := slog.LevelInfo
+		switch {
+		case sr.status >= 500:
+			level = slog.LevelError
+		case sr.status >= 400:
+			level = slog.LevelWarn
+		}
+
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.RequestURI(),
+			"protocol", r.Proto,
+			"status", sr.status,
+			"duration_ms", float64(time.Since(start)) / float64(time.Millisecond),
+			"remote", s.clientIP(r),
+		}
+		if len(*pathsPtr) != 0 {
+			attrs = append(attrs, "paths", *pathsPtr)
+		}
+		if *errPtr != nil {
+			if level < slog.LevelWarn {
+				level = slog.LevelWarn
+			}
+			attrs = append(attrs, "error", (*errPtr).Error())
+		}
+
+		s.logger.Log(r.Context(), level, "http request", attrs...)
+	})
+}
+
+func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if err := recover(); err != nil {
+				if err == http.ErrAbortHandler {
+					panic(err)
+				}
+				s.logger.Error("panic recovered",
+					"error", err,
+					"method", r.Method,
+					"path", r.URL.RequestURI(),
+					"remote", s.clientIP(r),
+					"stack", string(debug.Stack()),
+				)
+				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			}
+		}()
+
+		next.ServeHTTP(w, r)
+	})
 }

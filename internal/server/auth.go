@@ -93,7 +93,7 @@ func (s *Server) setupAuth(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Info("auth password initialized",
 		"event", "auth_setup",
-		"remote", clientIP(r),
+		"remote", s.clientIP(r),
 	)
 
 	token, exp := s.auth.CreateSession()
@@ -162,7 +162,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Info("auth password changed",
 		"event", "auth_password_changed",
-		"remote", clientIP(r),
+		"remote", s.clientIP(r),
 	)
 
 	token, exp := s.auth.CreateSession()

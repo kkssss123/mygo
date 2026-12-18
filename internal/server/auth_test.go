@@ -25,7 +25,7 @@ func newAuthTestServer(t *testing.T, ttl time.Duration) (http.Handler, string) {
 	if err != nil {
 		t.Fatalf("auth.Load() failed: %v", err)
 	}
-	return server.New(st, mgr, nil, false).Handler(), authPath
+	return server.New(st, mgr, nil, false, nil).Handler(), authPath
 }
 
 func jsonReq(t *testing.T, method, target string, payload any) *http.Request {

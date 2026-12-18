@@ -95,7 +95,7 @@ func setupServer(cfg config.Config, logger *slog.Logger) (*http.Server, *auth.Ma
 	}
 
 	st := storage.New(root.FS())
-	app := server.New(st, authMgr, logger, cfg.Dev)
+	app := server.New(st, authMgr, logger, cfg.Dev, cfg.TrustedProxies)
 	if cfg.Dev {
 		logger.Warn("Running in DEV mode: serving static files from internal/server/static")
 	}

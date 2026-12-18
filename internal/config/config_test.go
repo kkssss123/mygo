@@ -1,8 +1,10 @@
 package config_test
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -12,7 +14,7 @@ import (
 var allEnvKeys = []string{
 	"MYGO_ROOT_DIR", "MYGO_LOG_FILE", "MYGO_AUTH_FILE", "MYGO_SESSION_TTL",
 	"MYGO_HOST", "MYGO_PORT", "MYGO_PUBLIC_URL", "MYGO_TLS_CERT",
-	"MYGO_TLS_KEY", "MYGO_DEV",
+	"MYGO_TLS_KEY", "MYGO_DEV", "MYGO_TRUSTED_PROXIES",
 }
 
 func TestLoad(t *testing.T) {
@@ -149,6 +151,41 @@ func TestLoad(t *testing.T) {
 				Port:       8080,
 			},
 		},
+		{
+			name: "trusted proxies parsed from env with whitespace and empty entries ignored",
+			envs: map[string]string{
+				"MYGO_TRUSTED_PROXIES": " 172.17.0.1/32 , , 172.20.0.0/16 ",
+			},
+			args: nil,
+			want: config.Config{
+				RootDir:    cwd,
+				LogPath:    filepath.Join(cacheDir, "mygo", "mygo.log"),
+				AuthPath:   filepath.Join(cacheDir, "mygo", ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Port:       8080,
+				TrustedProxies: []netip.Prefix{
+					netip.MustParsePrefix("172.17.0.1/32"),
+					netip.MustParsePrefix("172.20.0.0/16"),
+				},
+			},
+		},
+		{
+			name: "trusted proxies flag overrides env",
+			envs: map[string]string{
+				"MYGO_TRUSTED_PROXIES": "172.17.0.1/32",
+			},
+			args: []string{"-trusted-proxies", "10.0.0.0/8"},
+			want: config.Config{
+				RootDir:    cwd,
+				LogPath:    filepath.Join(cacheDir, "mygo", "mygo.log"),
+				AuthPath:   filepath.Join(cacheDir, "mygo", ".auth"),
+				SessionTTL: 24 * time.Hour,
+				Port:       8080,
+				TrustedProxies: []netip.Prefix{
+					netip.MustParsePrefix("10.0.0.0/8"),
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -164,7 +201,7 @@ func TestLoad(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() unexpected error: %v", err)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Load() =\n  %+v\nwant\n  %+v", got, tt.want)
 			}
 		})
@@ -188,6 +225,14 @@ func TestLoad_Errors(t *testing.T) {
 		{
 			name: "invalid MYGO_SESSION_TTL env",
 			envs: map[string]string{"MYGO_SESSION_TTL": "not-a-duration"},
+		},
+		{
+			name: "invalid MYGO_TRUSTED_PROXIES missing prefix length",
+			envs: map[string]string{"MYGO_TRUSTED_PROXIES": "172.17.0.1"},
+		},
+		{
+			name: "invalid trusted-proxies flag CIDR",
+			args: []string{"-trusted-proxies", "172.17.0.1/32,not-a-cidr"},
 		},
 		{
 			name: "port below range (0)",

@@ -4,27 +4,30 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
 var Version = "dev"
 
 type Config struct {
-	RootDir      string
-	LogPath      string
-	AuthPath     string
-	SessionTTL   time.Duration
-	Host         string
-	Port         int
-	PublicURL    string
-	TLSCert      string
-	TLSKey       string
-	Dev          bool
-	PrintVersion bool
+	RootDir        string
+	LogPath        string
+	AuthPath       string
+	SessionTTL     time.Duration
+	Host           string
+	Port           int
+	PublicURL      string
+	TLSCert        string
+	TLSKey         string
+	TrustedProxies []netip.Prefix
+	Dev            bool
+	PrintVersion   bool
 }
 
 func Load(args []string) (Config, error) {
@@ -70,6 +73,9 @@ func Load(args []string) (Config, error) {
 	fs.StringVar(&cfg.TLSKey, "tls-key", os.Getenv("MYGO_TLS_KEY"), "TLS key path (env: MYGO_TLS_KEY)")
 	fs.BoolVar(&cfg.Dev, "dev", dev, "enable dev mode (env: MYGO_DEV)")
 	fs.BoolVar(&cfg.PrintVersion, "version", false, "print build version")
+
+	var rawTrustedProxies string
+	fs.StringVar(&rawTrustedProxies, "trusted-proxies", os.Getenv("MYGO_TRUSTED_PROXIES"), "comma-separated trusted proxy CIDRs (e.g. 172.17.0.1/32,172.20.0.0/16) (env: MYGO_TRUSTED_PROXIES)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -120,6 +126,20 @@ func Load(args []string) (Config, error) {
 		}
 		if cfg.TLSCert != "" && u.Scheme != "https" {
 			return Config{}, errors.New("public-url must use https scheme when TLS is enabled")
+		}
+	}
+
+	if rawTrustedProxies != "" {
+		for s := range strings.SplitSeq(rawTrustedProxies, ",") {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid trusted-proxies CIDR %q: %w", s, err)
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p)
 		}
 	}
 

@@ -4,11 +4,24 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 )
+
+func newTestServer(logger *slog.Logger, trusted ...string) *Server {
+	var prefixes []netip.Prefix
+	for _, raw := range trusted {
+		prefixes = append(prefixes, netip.MustParsePrefix(raw))
+	}
+	return &Server{
+		logger:         logger,
+		trustedProxies: prefixes,
+	}
+}
 
 func TestLoggingMiddleware(t *testing.T) {
 	t.Run("captures explicit status code and writes to both outputs", func(t *testing.T) {
@@ -20,7 +33,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			_, _ = w.Write([]byte("created"))
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/items", nil)
@@ -59,7 +73,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			_, _ = w.Write([]byte("ok"))
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -82,7 +97,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/secret", nil)
@@ -115,7 +131,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/broken", nil)
@@ -148,7 +165,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/download-zip", nil)
@@ -181,7 +199,8 @@ func TestLoggingMiddleware(t *testing.T) {
 			setRequestError(r, errors.New("write tcp: i/o timeout"))
 		})
 
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/download-zip", nil)
@@ -206,7 +225,8 @@ func TestLoggingMiddleware(t *testing.T) {
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})
-		handler := loggingMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(next)
 
 		w1 := httptest.NewRecorder()
 		r1 := httptest.NewRequest(http.MethodGet, "/api/entries", nil)
@@ -240,6 +260,49 @@ func TestLoggingMiddleware(t *testing.T) {
 			t.Errorf("direct non-loopback remote = %v, want %q", entry2["remote"], "198.51.100.10")
 		}
 	})
+
+	t.Run("extracts real client IP from proxy headers for trusted proxy CIDRs", func(t *testing.T) {
+		var consoleBuf, fileBuf bytes.Buffer
+		logger := NewLogger(&consoleBuf, &fileBuf)
+		s := newTestServer(logger, "172.17.0.1/32")
+
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		handler := s.loggingMiddleware(next)
+
+		w1 := httptest.NewRecorder()
+		r1 := httptest.NewRequest(http.MethodGet, "/api/entries", nil)
+		r1.RemoteAddr = "172.17.0.1:54321"
+		r1.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.5")
+		handler.ServeHTTP(w1, r1)
+
+		w2 := httptest.NewRecorder()
+		r2 := httptest.NewRequest(http.MethodGet, "/api/entries", nil)
+		r2.RemoteAddr = "172.17.0.2:54321"
+		r2.Header.Set("X-Forwarded-For", "1.1.1.1")
+		handler.ServeHTTP(w2, r2)
+
+		lines := strings.Split(strings.TrimSpace(fileBuf.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 JSON lines, got %d", len(lines))
+		}
+
+		var entry1, entry2 map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &entry1); err != nil {
+			t.Fatalf("unmarshal line 0: %v", err)
+		}
+		if err := json.Unmarshal([]byte(lines[1]), &entry2); err != nil {
+			t.Fatalf("unmarshal line 1: %v", err)
+		}
+
+		if entry1["remote"] != "203.0.113.5" {
+			t.Errorf("trusted proxy remote = %v, want %q", entry1["remote"], "203.0.113.5")
+		}
+		if entry2["remote"] != "172.17.0.2" {
+			t.Errorf("untrusted remote = %v, want %q", entry2["remote"], "172.17.0.2")
+		}
+	})
 }
 
 func TestRecoveryMiddleware(t *testing.T) {
@@ -251,7 +314,8 @@ func TestRecoveryMiddleware(t *testing.T) {
 			panic("some panic")
 		})
 
-		handler := loggingMiddleware(logger)(recoveryMiddleware(logger)(next))
+		s := newTestServer(logger)
+		handler := s.loggingMiddleware(s.recoveryMiddleware(next))
 
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, "/api/entries?path=test", nil)
@@ -309,7 +373,8 @@ func TestRecoveryMiddleware(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		})
 
-		handler := recoveryMiddleware(logger)(next)
+		s := newTestServer(logger)
+		handler := s.recoveryMiddleware(next)
 
 		defer func() {
 			r := recover()

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 
@@ -20,21 +21,23 @@ import (
 var assets embed.FS
 
 type Server struct {
-	storage *storage.Storage
-	auth    *auth.Manager
-	logger  *slog.Logger
-	dev     bool
+	storage        *storage.Storage
+	auth           *auth.Manager
+	logger         *slog.Logger
+	trustedProxies []netip.Prefix
+	dev            bool
 }
 
-func New(storage *storage.Storage, authMgr *auth.Manager, logger *slog.Logger, dev bool) *Server {
+func New(storage *storage.Storage, authMgr *auth.Manager, logger *slog.Logger, dev bool, trusted []netip.Prefix) *Server {
 	if logger == nil {
 		logger = NewLogger(io.Discard, io.Discard)
 	}
 	return &Server{
-		storage: storage,
-		auth:    authMgr,
-		logger:  logger,
-		dev:     dev,
+		storage:        storage,
+		auth:           authMgr,
+		logger:         logger,
+		trustedProxies: trusted,
+		dev:            dev,
 	}
 }
 
@@ -63,7 +66,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/entries", s.authMiddleware(s.readEntries))
 	mux.HandleFunc("GET /api/files", s.authMiddleware(s.serveFile))
 	mux.HandleFunc("POST /api/download-zip", s.authMiddleware(s.downloadZip))
-	return loggingMiddleware(s.logger)(recoveryMiddleware(s.logger)(mux))
+	return s.loggingMiddleware(s.recoveryMiddleware(mux))
 }
 
 func translateError(w http.ResponseWriter, r *http.Request, err error) {
