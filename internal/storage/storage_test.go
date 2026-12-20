@@ -612,12 +612,12 @@ func TestWriteZip(t *testing.T) {
 			},
 		}
 
-		for _, tc := range invalidCases {
-			t.Run(tc.name, func(t *testing.T) {
+		for _, tt := range invalidCases {
+			t.Run(tt.name, func(t *testing.T) {
 				var buf bytes.Buffer
-				err := st.WriteZip(t.Context(), tc.paths, &buf, nil)
-				if !errors.Is(err, tc.wantErr) {
-					t.Errorf("WriteZip(%v) error = %v, want %v", tc.paths, err, tc.wantErr)
+				err := st.WriteZip(t.Context(), tt.paths, &buf, nil)
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("WriteZip(%v) error = %v, want %v", tt.paths, err, tt.wantErr)
 				}
 				if buf.Len() != 0 {
 					t.Errorf("expected 0 bytes written on pre-validation error, got %d", buf.Len())
@@ -665,18 +665,18 @@ func TestWriteZip(t *testing.T) {
 			},
 		}
 
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
+		for _, tt := range cases {
+			t.Run(tt.name, func(t *testing.T) {
 				var buf bytes.Buffer
 				var gotName string
-				err := st.WriteZip(t.Context(), tc.paths, &buf, func(filename string) {
+				err := st.WriteZip(t.Context(), tt.paths, &buf, func(filename string) {
 					gotName = filename
 				})
 				if err != nil {
 					t.Fatalf("WriteZip() unexpected error: %v", err)
 				}
-				if gotName != tc.want {
-					t.Errorf("onReady filename = %q, want %q", gotName, tc.want)
+				if gotName != tt.want {
+					t.Errorf("onReady filename = %q, want %q", gotName, tt.want)
 				}
 			})
 		}

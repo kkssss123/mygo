@@ -550,15 +550,15 @@ func TestDownloadZip(t *testing.T) {
 			},
 		}
 
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				r := newZipReq(tc.paths...)
+		for _, tt := range errorCases {
+			t.Run(tt.name, func(t *testing.T) {
+				r := newZipReq(tt.paths...)
 				w := httptest.NewRecorder()
 
 				handler.ServeHTTP(w, r)
 
-				if w.Code != tc.wantCode {
-					t.Errorf("POST /api/download-zip (%v) code = %d, want %d", tc.paths, w.Code, tc.wantCode)
+				if w.Code != tt.wantCode {
+					t.Errorf("POST /api/download-zip (%v) code = %d, want %d", tt.paths, w.Code, tt.wantCode)
 				}
 				if gotType := w.Header().Get("Content-Type"); gotType == "application/zip" {
 					t.Errorf("expected non-zip error response, got Content-Type application/zip")
