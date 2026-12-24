@@ -1,5 +1,5 @@
 # MyGo
-**한국어** | [日本語](README.ja.md)
+**한국어** | [日本語](README.ja.md) · [Notion 개발 기록](https://app.notion.com/p/story2701/MyGo-41a500aa63c8808fbd87cabd0d872f6c)
 
 PC의 폴더를 같은 네트워크의 스마트폰·태블릿 브라우저에서 열어 보고 내려받게 해 주는 단일 바이너리 파일 서버입니다. Go 표준 라이브러리 중심으로 만들었고, 웹 UI는 바이너리에 포함됩니다.
 
@@ -87,7 +87,7 @@ internal/testutil/   테스트 보조 코드
 
 ## 주요 설계 결정과 문제 해결
 
-개발 과정과 문제 해결 전체는 [Notion 개발 기록](https://app.notion.com/p/story2701/MyGo-41a500aa63c8808fbd87cabd0d872f6c?source=copy_link)에 정리했습니다. 아래는 그중 주요 사례입니다.
+개발 과정과 문제 해결 전체는 [Notion 개발 기록](https://app.notion.com/p/story2701/MyGo-41a500aa63c8808fbd87cabd0d872f6c)에 정리했습니다. 아래는 그중 주요 사례입니다.
 
 ### 1. OS마다 달랐던 `ReadDir` 오류
 파일 경로로 디렉토리 조회를 요청하면 `400`을 기대했는데 Windows 테스트에서만 `404`가 나왔습니다. 표준 라이브러리 소스를 확인해 보니, Windows에서는 `ENOTDIR`이 `ERROR_PATH_NOT_FOUND`로 정의되고 이 값이 `fs.ErrNotExist`와 같은 것으로 판정됐습니다. `ReadDir`를 부르기 전에 `fs.Stat`으로 "존재 여부"와 "디렉토리 여부"를 먼저 나눠 확인하도록 바꿔, OS와 상관없이 같은 상태 코드를 반환하게 했습니다.
